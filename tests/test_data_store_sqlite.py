@@ -329,6 +329,89 @@ class TestCityKeyAlignment:
         assert "st marys" in res  and "st. marys" not in res
 
 
+class TestConfigKeyBackfill:
+    """v5.7.2 (schema v6): a database seeded before a default gained a top-level key
+    receives that key on the next connect — without touching anything already stored."""
+
+    @staticmethod
+    def _rewrite(tmp_path, name, mutate, user_version=5):
+        """Edit one config document in place and stamp the DB one schema version behind,
+        so the next connect runs the v6 backfill."""
+        conn = sqlite3.connect(str(tmp_path / "seeded.db"))
+        doc = json.loads(conn.execute(
+            "SELECT json FROM config WHERE name = ?", (name,)).fetchone()[0])
+        mutate(doc)
+        conn.execute("UPDATE config SET json = ? WHERE name = ?", (json.dumps(doc), name))
+        conn.execute(f"PRAGMA user_version = {int(user_version)}")
+        conn.commit(); conn.close()
+
+    def test_restores_missing_rate_base_and_keeps_user_edits(self, tmp_path):
+        from data import seeds
+        s = _seeded_store(tmp_path)
+        s.ensure_seeded()
+
+        def _pre_v48(doc):
+            del doc["rate_base"]                       # the key this database never got
+            doc["defaults"]["hold_years"] = 17         # a user edit that must survive
+        self._rewrite(tmp_path, "financing", _pre_v48)
+
+        fin = s.read_config("financing")               # next connect migrates
+        assert fin["rate_base"] == seeds.CONFIG_DEFAULTS["financing"]["rate_base"]
+        assert fin["defaults"]["hold_years"] == 17
+        conn = sqlite3.connect(str(tmp_path / "seeded.db"))
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == DataStore.SCHEMA_VERSION
+        conn.close()
+
+    def test_never_overwrites_a_key_that_is_present(self, tmp_path):
+        s = _seeded_store(tmp_path)
+        s.ensure_seeded()
+
+        def _custom_anchor(doc):
+            doc["rate_base"] = {"value": 0.0123, "as_of": "2020-01-01"}
+        self._rewrite(tmp_path, "financing", _custom_anchor)
+        assert s.read_config("financing")["rate_base"] == {"value": 0.0123, "as_of": "2020-01-01"}
+
+    def test_reference_data_documents_are_left_alone(self, tmp_path):
+        # vacancy_rates' top-level keys are fetched data — a seed key must not come back.
+        s = _seeded_store(tmp_path)
+        s.ensure_seeded()
+        self._rewrite(tmp_path, "vacancy_rates", lambda doc: doc.pop("national"))
+        assert "national" not in s.read_config("vacancy_rates")
+
+    def test_runs_once_so_a_deliberate_removal_sticks(self, tmp_path):
+        s = _seeded_store(tmp_path)
+        s.ensure_seeded()
+        # Already at the current schema version: removing a key now is the user's choice.
+        self._rewrite(tmp_path, "financing", lambda doc: doc.pop("rate_base"),
+                      user_version=DataStore.SCHEMA_VERSION)
+        assert "rate_base" not in s.read_config("financing")
+
+    def test_backfilled_anchor_makes_the_live_rate_feed_apply(self, tmp_path):
+        # The user-visible bug: with no anchor the fetched Bank of Canada yield shifted
+        # nothing. After the backfill the per-type rate tracks (fetched − anchor).
+        import pytest
+        import analysis.financing_config as fc
+        from data import seeds
+        anchor = seeds.CONFIG_DEFAULTS["financing"]["rate_base"]["value"]
+        s = _seeded_store(tmp_path)
+        s.ensure_seeded()
+        self._rewrite(tmp_path, "financing", lambda doc: doc.pop("rate_base"))
+        s.write_app_data("interest_rates", {"base_rate": anchor + 0.01, "status": "fetched"})
+        try:
+            fc.set_store(s)
+            fc.reload_rate_feed()
+            assert fc.resolve_financing(1_200_000, "office")["rate_adjustment"] == pytest.approx(0.01)
+        finally:
+            fc.set_store(None)
+            fc.reload_rate_feed()
+
+    def test_shipped_hold_period_default_is_25_years(self):
+        # House setting (owner decision, 2026-11-21): a fresh database must come up on the
+        # same horizon as the live one, not silently on a different one.
+        from data import seeds
+        assert seeds.CONFIG_DEFAULTS["financing"]["defaults"]["hold_years"] == 25
+
+
 class TestDbExplorer:
     # ── 5.1.0: read-only DB introspection + query ─────────────────────────────
     def test_list_tables_includes_core_with_counts(self, tmp_path):

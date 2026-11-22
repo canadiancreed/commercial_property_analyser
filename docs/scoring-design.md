@@ -208,6 +208,16 @@ identical pile), i.e. genuine discrimination among weak deals, not a new zero
 cluster. Any saved or exported returns from before this change are on a different
 horizon and are not comparable.
 
+> **Superseded for the house setting (v5.7.2, 2026-11-21).** The hold period is now
+> **25 years** by owner decision, and the shipped default (`data/seeds`
+> `financing.defaults.hold_years`) was changed 10 → 25 so a fresh database matches the
+> live one. The reasoning above still describes the trade-off, and its consequence
+> applies again: on the live portfolio at 25 years the Equity Multiple median is
+> **7.06×** and every scored deal clears the 2.0× "EXCELLENT" grade, so the `[1, 3]` EM
+> ramp is saturated and that factor (10% weight) no longer discriminates. The EM ramp and
+> the IRR ramp `[0, 18]` have **not** been re-fitted to the 25-year horizon — that
+> recalibration is an open decision, not something this change made.
+
 ---
 
 ## Fix 4 — Per-asset-type financing defaults (verification + audit)

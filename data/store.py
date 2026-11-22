@@ -48,6 +48,56 @@ def _migrate_v5_fix_st_marys_rent_keys(conn) -> None:
                 "SET city_key='st marys', city='St Marys' WHERE city_key='st. marys'")
 
 
+# Settings documents whose shipped defaults may gain keys between releases. The two
+# reference-DATA documents (`vacancy_rates`, `geographic_crosswalk`) are deliberately
+# excluded: their top-level keys are fetched data, and re-adding a seed key there would
+# resurrect stale figures a fetch script had replaced.
+_BACKFILL_CONFIG_DOCS = (
+    "financing", "score_weights", "screener", "underwriting",
+    "industrial_size_bands", "industrial_premiums",
+)
+
+
+def _migrate_v6_backfill_config_keys(conn) -> None:
+    """v5.7.2: add the top-level keys a settings document is missing relative to its
+    shipped default. Seeding is `INSERT OR IGNORE` per whole document, so a key added to
+    a default AFTER a database was first seeded never reached that database. The live
+    case: `financing.rate_base` (the GoC 5-yr anchor, added in v4.8) was absent from
+    databases seeded earlier, so the Bank of Canada feed was fetched every day but the
+    rate shift it drives resolved to 0.0 — every mortgage rate stayed at its authored
+    midpoint while the UI described it as live.
+
+    Strictly additive: a key already present is never touched (so every user edit — the
+    hold period, weights, lending rules — survives), and nested values are not merged.
+    Runs once per database (schema-version gated); a key the user later removes on
+    purpose therefore stays removed. Only existing rows are updated — an absent document
+    is seeded whole, with every key, on first read."""
+    from data import seeds
+    now = date.today().isoformat()
+    for name in _BACKFILL_CONFIG_DOCS:
+        seed = seeds.CONFIG_DEFAULTS.get(name)
+        if not isinstance(seed, dict):
+            continue
+        row = conn.execute("SELECT json FROM config WHERE name = ?", (name,)).fetchone()
+        if row is None:
+            continue
+        try:
+            doc = json.loads(row[0])
+        except ValueError:
+            continue                      # unreadable document — leave it for the loader to report
+        if not isinstance(doc, dict):
+            continue
+        missing = [k for k in seed if k not in doc]
+        if not missing:
+            continue
+        for k in missing:
+            # Round-trip through JSON so the stored value is a copy, never the shared seed object.
+            doc[k] = json.loads(json.dumps(seed[k], ensure_ascii=False))
+        conn.execute(
+            "UPDATE config SET json = ?, updated_at = ? WHERE name = ?",
+            (json.dumps(doc, ensure_ascii=False), now, name))
+
+
 class DataStore:
     """
     Owns all JSON file loading and saving.
@@ -462,10 +512,16 @@ class DataStore:
     #   v5 — (v5.7.1) repoint the St Marys rent-table rows from the period-form key
     #        (`st. marys`, carried from the seed) to the canonical `st marys`, so the rent
     #        lookup (which keys on the period-less form) stops orphaning them.
-    SCHEMA_VERSION = 5
+    #   v6 — (v5.7.2) backfill top-level keys the settings documents are missing relative
+    #        to their shipped defaults (e.g. `financing.rate_base`). Seeding never updates
+    #        an existing document, so WHEN A DEFAULT GAINS A TOP-LEVEL KEY, bump this
+    #        version and register `_migrate_v6_backfill_config_keys` again at the new
+    #        number — otherwise existing databases never receive the key.
+    SCHEMA_VERSION = 6
     _MIGRATIONS = {   # {target_version: callable(conn)} — tables auto-create; seeding is lazy
         4: _migrate_v4_fix_city_distance_keys,
         5: _migrate_v5_fix_st_marys_rent_keys,
+        6: _migrate_v6_backfill_config_keys,
     }
 
     def _connect(self) -> sqlite3.Connection:

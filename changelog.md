@@ -6,6 +6,44 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [5.7.2] — 2026-11-21
+
+_The Bank of Canada rate feed now actually moves the mortgage rates on existing
+databases; the shipped hold period matches the house setting._
+
+### Fixed
+
+- **Existing databases never received settings keys added after they were first seeded,
+  so the live rate feed was silently inert.** Seeding inserts each config document only
+  when it is absent (`INSERT OR IGNORE`), so a key added to a shipped default later never
+  reached a database that already held that document. The case that bit: `financing.rate_base`
+  (the GoC 5-year anchor, v4.8). On a database seeded before it existed, the Bank of Canada
+  yield was fetched every day and shown in Settings, but `(fetched − anchor)` resolved to
+  `0.0` — every per-type mortgage rate sat at its authored midpoint while the form described
+  it as "priced over a live Bank of Canada base rate."
+  - **Boot migration (schema v6):** on next launch, each *settings* document (`financing`,
+    `score_weights`, `screener`, `underwriting`, `industrial_*`) gains any top-level key
+    its shipped default has and it lacks. Strictly additive — a key that is present is
+    never changed, so the hold period, weights and lending rules you have edited are kept.
+    The reference-data documents (`vacancy_rates`, `geographic_crosswalk`) are excluded.
+  - It runs once per database, so a key removed on purpose afterwards stays removed.
+  - **Run "Re-analyze all" after upgrading** to push the corrected rates into stored
+    results. On the live portfolio the shift is +0.04% (3.53% fetched vs the 3.49% anchor);
+    no score moves by more than 1 point (median −0.1).
+  - Adding a top-level key to a shipped default now requires registering the backfill at
+    the next schema version (noted beside `SCHEMA_VERSION` in `data/store.py`).
+
+### Changed
+
+- **Shipped hold-period default 10 → 25 years** (`financing.defaults.hold_years`), matching
+  the house setting. A live database keeps whatever it already stores; this only affects a
+  fresh or rebuilt one, which previously would have come up on a different horizon and
+  produced different IRRs and equity multiples. The Equity Multiple and IRR scoring ramps
+  were calibrated for a 10-year hold and have **not** been re-fitted — see the note under
+  Fix 3 in `docs/scoring-design.md`.
+
+---
+
 ## [5.7.1] — 2026-11-10
 
 _St Marys market rents now resolve — a seed/key spelling fix._
