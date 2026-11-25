@@ -72,7 +72,8 @@ from datetime import date
 from data.store import DataStore, CommercialRentLoader, ResidentialRentLoader
 from analysis.rent_resolver import RentResolver
 from analysis.analyzer import CommercialPropertyAnalyzer, build_partial_record
-from analysis.report_builder import record_to_prop, build_report_row, reanalyze_properties
+from analysis.report_builder import (
+    record_to_prop, build_report_row, reanalyze_properties, score_key)
 import form_logic
 from analysis import financing_config, screener_config, underwriting_config, industrial_config
 from analysis import vacancy_resolver
@@ -252,10 +253,12 @@ def header():
 
 def _load_rows() -> list:
     rows = []
+    scores = {}
     for i, p in enumerate(store.load_properties()):
         # Score / IRR for the grid columns, read from the property's stored analysis.
         # Both can be None (unscored, or "IRR not meaningful") — the grid shows a dash.
         scored = scorer.score_property(p)
+        scores[score_key(p)] = scored.get("score")
         rows.append({
             "id": i,
             # Stable identity (the table's UNIQUE key) so a click maps to the right record
@@ -277,6 +280,12 @@ def _load_rows() -> list:
             "status": p.get("status") or "—",
             "analyzed": "✓" if _has_analysis(p) else "—",
         })
+    # Every portfolio load / refresh (startup, save, delete, re-analyze, scoring-weight
+    # save) is a full scoring sweep, so this is where a moved score gets logged.
+    try:
+        store.record_scores(scores)
+    except Exception as e:      # the log must never stop the portfolio from loading
+        print(f"[score log] could not record score changes: {e}", file=sys.stderr)
     return rows
 
 
@@ -1579,6 +1588,7 @@ def settings_tab():
                 scfg["weights"] = weights
                 scfg["thresholds"] = thresholds
                 scorer.save_config(scfg)
+                refresh_portfolio()     # re-score the grid now (also logs moved scores)
                 ui.notify("Saved scoring weights & thresholds.", type="positive")
             except (TypeError, ValueError):
                 ui.notify("Please enter valid numbers.", type="warning")

@@ -496,6 +496,27 @@ class DataStore:
             distance_km    REAL,
             nearest_centre TEXT
         );
+
+        -- Score change log (v5.8.0). A property's score is DERIVED (recomputed from its
+        -- stored results + the settings on every view), so it is never saved with the
+        -- record. property_scores holds the last score seen per property;
+        -- score_log gets one row each time a later sweep sees a different score.
+        CREATE TABLE IF NOT EXISTS property_scores (
+            address      TEXT NOT NULL,
+            listing_date TEXT NOT NULL DEFAULT '',
+            score        REAL,                     -- NULL = unscored
+            scored_at    TEXT NOT NULL,            -- when this score was first seen
+            PRIMARY KEY (address, listing_date)
+        );
+        CREATE TABLE IF NOT EXISTS score_log (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            address      TEXT NOT NULL,
+            listing_date TEXT NOT NULL DEFAULT '',
+            logged_at    TEXT NOT NULL,            -- local time, ISO 8601 to the second
+            old_score    REAL,                     -- NULL = was unscored
+            new_score    REAL                      -- NULL = now unscored
+        );
+        CREATE INDEX IF NOT EXISTS idx_score_log_property ON score_log(address, listing_date);
     """
 
     # Current on-disk schema version (SQLite PRAGMA user_version). The baseline schema
@@ -517,7 +538,10 @@ class DataStore:
     #        an existing document, so WHEN A DEFAULT GAINS A TOP-LEVEL KEY, bump this
     #        version and register `_migrate_v6_backfill_config_keys` again at the new
     #        number — otherwise existing databases never receive the key.
-    SCHEMA_VERSION = 6
+    #   v7 — (v5.8.0) added the property_scores + score_log tables (score change log).
+    #        Created via IF NOT EXISTS, so no data step: the first sweep after upgrade
+    #        records a baseline score per property without logging any change.
+    SCHEMA_VERSION = 7
     _MIGRATIONS = {   # {target_version: callable(conn)} — tables auto-create; seeding is lazy
         4: _migrate_v4_fix_city_distance_keys,
         5: _migrate_v5_fix_st_marys_rent_keys,
@@ -764,6 +788,64 @@ class DataStore:
             conn.commit()
             self._addr_normalized_checked = True
             return count
+        finally:
+            conn.close()
+
+    # ------------------------------------------------------------------
+    # Score change log (v5.8.0)
+    # ------------------------------------------------------------------
+
+    def record_scores(self, scores: dict) -> list:
+        """Compare freshly computed scores with the last-known ones and log every change.
+
+        ``scores`` maps ``(address, listing_date)`` → score (float, or None if unscored).
+        A property seen for the first time gets a baseline (no log row). A property whose
+        score (rounded to 0.1, as displayed) moved — including to/from unscored — gets a
+        ``score_log`` row and its last-known score updated. Properties not in ``scores``
+        are left alone, so a partial sweep is safe. Returns the logged changes as
+        ``[{address, listing_date, logged_at, old_score, new_score}]``."""
+        import history_logic
+        from datetime import datetime
+        now = datetime.now().isoformat(timespec="seconds")
+        current = {(a or "", ld or ""): s for (a, ld), s in scores.items()}
+        conn = self._connect()
+        try:
+            previous = {(r["address"], r["listing_date"]): r["score"] for r in conn.execute(
+                "SELECT address, listing_date, score FROM property_scores")}
+            changes = history_logic.diff_scores(previous, current)
+            for (addr, ld), old, new in changes:
+                conn.execute(
+                    "INSERT INTO score_log (address, listing_date, logged_at, old_score, new_score) "
+                    "VALUES (?, ?, ?, ?, ?)", (addr, ld, now, old, new))
+                conn.execute(
+                    "UPDATE property_scores SET score = ?, scored_at = ? "
+                    "WHERE address = ? AND listing_date = ?", (new, now, addr, ld))
+            for (addr, ld), s in current.items():
+                if (addr, ld) not in previous:
+                    conn.execute(
+                        "INSERT INTO property_scores (address, listing_date, score, scored_at) "
+                        "VALUES (?, ?, ?, ?)",
+                        (addr, ld, history_logic.normalize_score(s), now))
+            conn.commit()
+        finally:
+            conn.close()
+        return [{"address": a, "listing_date": ld, "logged_at": now,
+                 "old_score": old, "new_score": new} for (a, ld), old, new in changes]
+
+    def load_score_log(self, address: str = None, listing_date: str = None) -> list:
+        """Score-change rows, oldest first: ``[{address, listing_date, logged_at,
+        old_score, new_score}]``. Pass ``address`` (and optionally ``listing_date``) to
+        limit it to one property."""
+        sql, args = ("SELECT address, listing_date, logged_at, old_score, new_score "
+                     "FROM score_log"), []
+        if address is not None:
+            sql += " WHERE address = ?"; args.append(address)
+            if listing_date is not None:
+                sql += " AND listing_date = ?"; args.append(listing_date)
+        sql += " ORDER BY id"
+        conn = self._connect()
+        try:
+            return [dict(r) for r in conn.execute(sql, args)]
         finally:
             conn.close()
 

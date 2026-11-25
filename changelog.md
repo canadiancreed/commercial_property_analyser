@@ -6,6 +6,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [5.8.0] — 2026-11-25
+
+_Every property's score change is now logged._
+
+### Added
+
+- **Score change log.** A property's score is never saved — it's recomputed from the
+  stored analysis and the settings every time it's shown — so a change can come from a
+  re-analysis, an edit, a rate change or a new scoring weight. Each full scoring pass now
+  compares every property against its last-known score and writes a row to the new
+  `score_log` table (address, listing date, time, old score, new score) when it moved.
+  Scores are compared at display precision (0.1), and moves to or from "unscored" count.
+  - **When it checks:** in the desktop app, on every portfolio load/refresh (startup,
+    save, delete, re-analyze) and now also right after **Save scoring** (which also fixes
+    the grid showing stale scores until the next refresh). In the CLI, at startup and after
+    each menu action that can move a score (add, edit, delete, price check, rates, CSV
+    import, re-analyze, scoring weights, financing).
+  - **First run sets a baseline only:** the last-known scores go into the new
+    `property_scores` table and nothing is logged until a score actually moves. A newly
+    added property is a baseline too, not a change.
+  - Browse the log in the DB explorer (`score_log`), or call `DataStore.load_score_log()`.
+  - Schema v7 (tables created on connect; no data migration).
+
+---
+
 ## [5.7.2] — 2026-11-21
 
 _The Bank of Canada rate feed now actually moves the mortgage rates on existing

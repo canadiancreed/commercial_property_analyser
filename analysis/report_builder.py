@@ -114,6 +114,19 @@ def reanalyze_properties(store, resolver, analyzer_cls, predicate=None) -> dict:
             "considered": considered, "total": len(props), "issues": issues}
 
 
+def score_key(p: dict) -> tuple:
+    """A property's identity for the score log — the table's UNIQUE (address, listing_date)."""
+    return (p.get("address") or "", p.get("listing_date") or "")
+
+
+def log_score_changes(store, scorer, props=None) -> list:
+    """Score every stored property (or ``props``) and log any score that moved since the
+    last sweep (see ``DataStore.record_scores``). Returns the logged changes."""
+    props = store.load_properties() if props is None else props
+    return store.record_scores(
+        {score_key(p): scorer.score_property(p).get("score") for p in props})
+
+
 def build_report_row(p: dict, scored: dict, targets: dict) -> dict:
     return {
         "address": p.get("address", "—"), "mls": p.get("mls_number", "—"),

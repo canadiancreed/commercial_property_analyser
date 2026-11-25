@@ -11,7 +11,7 @@ from analysis.analyzer import CommercialPropertyAnalyzer, build_partial_record
 from analysis.financing_config import (
     load_financing_config, resolve_financing, mixed_use_commercial_gfa_share,
 )
-from analysis.report_builder import record_to_prop, build_report_row
+from analysis.report_builder import record_to_prop, build_report_row, log_score_changes
 from analysis.metrics.income import INCOME_METRIC_NAMES
 from reporting.printer import ReportPrinter
 from reporting.property_report import PropertyReportGenerator
@@ -98,7 +98,23 @@ class PropertyMenu(RateEditorMixin, ConfigEditorMixin, CsvHandlerMixin):
 
     # ── Menu loop ─────────────────────────────────────────────────────────
 
+    # Menu choices that can move a property's score (they write properties, rates or
+    # scoring/financing settings). After each, the whole portfolio is re-scored and any
+    # moved score is logged (v5.8.0). Pure viewing/report choices skip the ~2 s sweep.
+    _SCORE_AFFECTING_CHOICES = frozenset("3u45p789rsf")
+
+    def _log_score_changes(self):
+        try:
+            changes = log_score_changes(self._store, self._scorer)
+        except Exception as e:      # the log must never break the menu
+            print(f"  ⚠  Could not record score changes: {e}")
+            return
+        if changes:
+            print(f"  Score changed for {len(changes)} propert"
+                  f"{'y' if len(changes) == 1 else 'ies'} (logged).")
+
     def run(self):
+        self._log_score_changes()   # catches changes made outside this session
         while True:
             print(f"\n{'PROPERTY MANAGER':^{75}}")
             print(self.DIVIDER)
@@ -152,6 +168,8 @@ class PropertyMenu(RateEditorMixin, ConfigEditorMixin, CsvHandlerMixin):
                 break
             else:
                 print("  Invalid option — try again.")
+            if choice in self._SCORE_AFFECTING_CHOICES:
+                self._log_score_changes()
 
     # ── Actions ───────────────────────────────────────────────────────────
 
