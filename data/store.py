@@ -52,6 +52,56 @@ def _migrate_v5_fix_rent_city_keys(conn) -> None:
                     "SET city_key=?, city=? WHERE city_key=?", (good, good_city, bad))
 
 
+# Settings documents whose shipped defaults may gain keys between releases. The two
+# reference-DATA documents (`vacancy_rates`, `geographic_crosswalk`) are deliberately
+# excluded: their top-level keys are fetched data, and re-adding a seed key there would
+# resurrect stale figures a fetch script had replaced.
+_BACKFILL_CONFIG_DOCS = (
+    "financing", "score_weights", "screener", "underwriting",
+    "industrial_size_bands", "industrial_premiums",
+)
+
+
+def _migrate_v6_backfill_config_keys(conn) -> None:
+    """v5.7.2: add the top-level keys a settings document is missing relative to its
+    shipped default. Seeding is `INSERT OR IGNORE` per whole document, so a key added to
+    a default AFTER a database was first seeded never reached that database. The live
+    case: `financing.rate_base` (the GoC 5-yr anchor, added in v4.8) was absent from
+    databases seeded earlier, so the Bank of Canada feed was fetched every day but the
+    rate shift it drives resolved to 0.0 — every mortgage rate stayed at its authored
+    midpoint while the UI described it as live.
+
+    Strictly additive: a key already present is never touched (so every user edit — the
+    hold period, weights, lending rules — survives), and nested values are not merged.
+    Runs once per database (schema-version gated); a key the user later removes on
+    purpose therefore stays removed. Only existing rows are updated — an absent document
+    is seeded whole, with every key, on first read."""
+    from data import seeds
+    now = date.today().isoformat()
+    for name in _BACKFILL_CONFIG_DOCS:
+        seed = seeds.CONFIG_DEFAULTS.get(name)
+        if not isinstance(seed, dict):
+            continue
+        row = conn.execute("SELECT json FROM config WHERE name = ?", (name,)).fetchone()
+        if row is None:
+            continue
+        try:
+            doc = json.loads(row[0])
+        except ValueError:
+            continue                      # unreadable document — leave it for the loader to report
+        if not isinstance(doc, dict):
+            continue
+        missing = [k for k in seed if k not in doc]
+        if not missing:
+            continue
+        for k in missing:
+            # Round-trip through JSON so the stored value is a copy, never the shared seed object.
+            doc[k] = json.loads(json.dumps(seed[k], ensure_ascii=False))
+        conn.execute(
+            "UPDATE config SET json = ?, updated_at = ? WHERE name = ?",
+            (json.dumps(doc, ensure_ascii=False), now, name))
+
+
 class DataStore:
     """
     Owns all JSON file loading and saving.
@@ -450,6 +500,27 @@ class DataStore:
             distance_km    REAL,
             nearest_centre TEXT
         );
+
+        -- Score change log (v5.8.0). A property's score is DERIVED (recomputed from its
+        -- stored results + the settings on every view), so it is never saved with the
+        -- record. property_scores holds the last score seen per property;
+        -- score_log gets one row each time a later sweep sees a different score.
+        CREATE TABLE IF NOT EXISTS property_scores (
+            address      TEXT NOT NULL,
+            listing_date TEXT NOT NULL DEFAULT '',
+            score        REAL,                     -- NULL = unscored
+            scored_at    TEXT NOT NULL,            -- when this score was first seen
+            PRIMARY KEY (address, listing_date)
+        );
+        CREATE TABLE IF NOT EXISTS score_log (
+            id           INTEGER PRIMARY KEY AUTOINCREMENT,
+            address      TEXT NOT NULL,
+            listing_date TEXT NOT NULL DEFAULT '',
+            logged_at    TEXT NOT NULL,            -- local time, ISO 8601 to the second
+            old_score    REAL,                     -- NULL = was unscored
+            new_score    REAL                      -- NULL = now unscored
+        );
+        CREATE INDEX IF NOT EXISTS idx_score_log_property ON score_log(address, listing_date);
     """
 
     # Current on-disk schema version (SQLite PRAGMA user_version). The baseline schema
@@ -463,13 +534,22 @@ class DataStore:
     #        from data/seeds via ensure_seeded(), so no explicit data migration step.
     #   v4 — (v5.1.7) fix two misspelled city_distances keys so they join to the matching
     #        demographics/properties rows (Fenlon Falls→Fenelon Falls, St. Marys→St Marys).
-    #   v5 — (v5.7.1) repoint misspelled rent-table keys to the canonical spelling
-    #        (st. marys→st marys, fenlon falls→fenelon falls), matching the v4 fix that
-    #        corrected the same names in city_distances but missed the rent tables.
-    SCHEMA_VERSION = 5
+    #   v5 — (v5.7.1) repoint the St Marys rent-table rows from the period-form key
+    #        (`st. marys`, carried from the seed) to the canonical `st marys`, so the rent
+    #        lookup (which keys on the period-less form) stops orphaning them.
+    #   v6 — (v5.7.2) backfill top-level keys the settings documents are missing relative
+    #        to their shipped defaults (e.g. `financing.rate_base`). Seeding never updates
+    #        an existing document, so WHEN A DEFAULT GAINS A TOP-LEVEL KEY, bump this
+    #        version and register `_migrate_v6_backfill_config_keys` again at the new
+    #        number — otherwise existing databases never receive the key.
+    #   v7 — (v5.8.0) added the property_scores + score_log tables (score change log).
+    #        Created via IF NOT EXISTS, so no data step: the first sweep after upgrade
+    #        records a baseline score per property without logging any change.
+    SCHEMA_VERSION = 7
     _MIGRATIONS = {   # {target_version: callable(conn)} — tables auto-create; seeding is lazy
         4: _migrate_v4_fix_city_distance_keys,
-        5: _migrate_v5_fix_rent_city_keys,
+        5: _migrate_v5_fix_st_marys_rent_keys,
+        6: _migrate_v6_backfill_config_keys,
     }
 
     def _connect(self) -> sqlite3.Connection:
@@ -712,6 +792,64 @@ class DataStore:
             conn.commit()
             self._addr_normalized_checked = True
             return count
+        finally:
+            conn.close()
+
+    # ------------------------------------------------------------------
+    # Score change log (v5.8.0)
+    # ------------------------------------------------------------------
+
+    def record_scores(self, scores: dict) -> list:
+        """Compare freshly computed scores with the last-known ones and log every change.
+
+        ``scores`` maps ``(address, listing_date)`` → score (float, or None if unscored).
+        A property seen for the first time gets a baseline (no log row). A property whose
+        score (rounded to 0.1, as displayed) moved — including to/from unscored — gets a
+        ``score_log`` row and its last-known score updated. Properties not in ``scores``
+        are left alone, so a partial sweep is safe. Returns the logged changes as
+        ``[{address, listing_date, logged_at, old_score, new_score}]``."""
+        import history_logic
+        from datetime import datetime
+        now = datetime.now().isoformat(timespec="seconds")
+        current = {(a or "", ld or ""): s for (a, ld), s in scores.items()}
+        conn = self._connect()
+        try:
+            previous = {(r["address"], r["listing_date"]): r["score"] for r in conn.execute(
+                "SELECT address, listing_date, score FROM property_scores")}
+            changes = history_logic.diff_scores(previous, current)
+            for (addr, ld), old, new in changes:
+                conn.execute(
+                    "INSERT INTO score_log (address, listing_date, logged_at, old_score, new_score) "
+                    "VALUES (?, ?, ?, ?, ?)", (addr, ld, now, old, new))
+                conn.execute(
+                    "UPDATE property_scores SET score = ?, scored_at = ? "
+                    "WHERE address = ? AND listing_date = ?", (new, now, addr, ld))
+            for (addr, ld), s in current.items():
+                if (addr, ld) not in previous:
+                    conn.execute(
+                        "INSERT INTO property_scores (address, listing_date, score, scored_at) "
+                        "VALUES (?, ?, ?, ?)",
+                        (addr, ld, history_logic.normalize_score(s), now))
+            conn.commit()
+        finally:
+            conn.close()
+        return [{"address": a, "listing_date": ld, "logged_at": now,
+                 "old_score": old, "new_score": new} for (a, ld), old, new in changes]
+
+    def load_score_log(self, address: str = None, listing_date: str = None) -> list:
+        """Score-change rows, oldest first: ``[{address, listing_date, logged_at,
+        old_score, new_score}]``. Pass ``address`` (and optionally ``listing_date``) to
+        limit it to one property."""
+        sql, args = ("SELECT address, listing_date, logged_at, old_score, new_score "
+                     "FROM score_log"), []
+        if address is not None:
+            sql += " WHERE address = ?"; args.append(address)
+            if listing_date is not None:
+                sql += " AND listing_date = ?"; args.append(listing_date)
+        sql += " ORDER BY id"
+        conn = self._connect()
+        try:
+            return [dict(r) for r in conn.execute(sql, args)]
         finally:
             conn.close()
 

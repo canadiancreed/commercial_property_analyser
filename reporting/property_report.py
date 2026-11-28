@@ -893,6 +893,25 @@ function openModal(p) {{
       ${{p.verified_income_pct != null ? `<div class="modal-metric-row"><span class="modal-metric-name">Income</span><span class="modal-metric-val info">${{p.verified_income_pct.toFixed(0)}}% verified / ${{(100-p.verified_income_pct).toFixed(0)}}% estimated</span></div>` : ''}}
       <div class="modal-metric-row"><span class="modal-metric-name">Read</span><span class="modal-metric-val info">${{p.deal_context_read || ''}}</span></div>
     </div>` : '';
+  // Regulations: the door-count rules this property falls under (same classifier as
+  // the Regulation Thresholds report). The tags aren't scored; the two financing rules
+  // carry score_without / delta from analysis/rule_impact.py.
+  const regs = p.regulations || [];
+  const regsHtml = regs.length ? `<div class="modal-section" style="margin-top:1rem">
+      <h3>Regulations (by door count)</h3>
+      <div style="font-size:0.8rem;opacity:0.65;margin:-0.25rem 0 0.5rem">Only the financing rules change the Score — for those, the score without the rule is shown (red = the rule costs points, green = it adds points). Screening aid, not legal advice.</div>
+      ${{regs.map(g => {{
+        const d = g.delta;
+        const without = (g.score_without != null)
+          ? `<span class="modal-metric-note" style="color:${{d > 0 ? 'var(--red)' : d < 0 ? 'var(--green)' : 'var(--muted)'}};font-family:var(--mono)">Score ${{p.score != null ? p.score.toFixed(1) : '—'}} &rarr; ${{g.score_without.toFixed(1)}} without this rule (${{d > 0 ? '+' : d < 0 ? '−' : '±'}}${{Math.abs(d).toFixed(1)}})</span>`
+          : '';
+        return `<div class="modal-metric-row">
+        <span class="modal-metric-name" style="color:var(--ink)">${{g.name}}
+          <span style="color:var(--muted);font-size:10px">&middot; ${{g.jurisdiction}}</span></span>
+        <span class="modal-metric-val info">${{g.detail}}${{without}}<span class="modal-metric-note">${{g.confidence}} &middot;
+          <a href="${{g.source}}" target="_blank" rel="noopener" style="color:var(--muted)">source</a></span></span>
+      </div>`; }}).join('')}}
+    </div>` : '';
   // Price & status history: a seeded "Listed" baseline (list date + original price)
   // followed by any dated price / status changes recorded when the property was edited.
   // A price reduction reads as good (buyer-side negotiation room), an increase as poor,
@@ -990,6 +1009,7 @@ function openModal(p) {{
       </div>
       ${{notesHtml}}
       ${{dealContextHtml}}
+      ${{regsHtml}}
       ${{historyHtml}}
       <div class="modal-grid">
         <div>

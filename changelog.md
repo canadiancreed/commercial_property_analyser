@@ -6,20 +6,107 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
-## [5.7.2] — 2026-11-10
+## [5.9.0] — 2026-11-25
 
-_The City-data Status and Orphans views now refresh the moment you add or edit rates._
+_New report: which properties fall under which regulations, by door count._
+
+### Added
+
+- **Regulation thresholds report** (CLI menu `g`; desktop app → Reports → "Regulation
+  thresholds"). Tags every property with the Canadian rules its unit (door) count puts it
+  under — plus floors, estimated footprint, province and city where a rule needs them:
+  - All provinces: commercial (not residential) mortgage at 5+ units (lender convention);
+    building code Part 3 over 3 storeys or a 600 m² footprint.
+  - Federal: CMHC MLI Standard / Select (reuses the app's own eligibility check, so the
+    mixed-use 30% rule is applied); GST/HST purpose-built rental rebate unit test (4+ units,
+    new build / conversion only).
+  - Ontario: MPAC multi-residential tax class (7+ units); Bill 23 room to add units
+    as-of-right (fewer than 3); RentSafeTO (Toronto, 10+ units and 3+ storeys).
+  - Quebec: 6+ dwelling municipal tax rate. Newfoundland & Labrador: 4+ units fall outside
+    the MAA residential category.
+  - Each rule shows its threshold, a confidence level (Verified / Convention / Verify) and a
+    source link. Rules with no door threshold (ON rent guideline, NB 3% and NS 5% rent caps,
+    Halifax rental registry) are listed for context.
+  - Filters for status (active by default), province, rule and min / max doors; a door-count
+    band table (cut at 3, 4, 5, 6, 7, 10) by province; click a rule to filter to it.
+  - Screening aid, not legal advice — thresholds researched Nov 2026.
+- **Regulations in the Investment Report popup.** Each property's detail popup now has a
+  "Regulations (by door count)" section listing the rules it falls under, with the
+  property-specific reason, confidence and source link.
+- **Score with and without each financing rule.** Two of the rules change the score through
+  financing: the 1–4 / 5+ unit split and CMHC MLI. For those, both the regulation report
+  (new Score column, "→ X without (±Δ)" on the rule, and a per-rule "Score effect if
+  removed" average and range) and the popup ("Score 74.4 → 48.7 without this rule (−25.7)")
+  show what the property would score if the rule didn't apply. Red = the rule costs the
+  property points, green = it adds points.
+  - How: the property is re-analysed twice in memory — as-is and with the rule switched off
+    via the new `financing_config.rules_disabled(...)` (finance as ≤ 4 units / never route
+    to CMHC) — and the difference is added to the score the app shows. Nothing is saved.
+    Logic in `analysis/rule_impact.py`; ~3 s across the full portfolio.
+  - Example (live data): 1028 Johnson St, Kingston (5 units) scores 52.4 and would score
+    74.8 (+22.4) without the 5+ rule — a sub-$1M loan can't get MLI, so 5 units means
+    commercial terms instead of 1–4 residential ones.
+
+## [5.8.0] — 2026-11-25
+
+_Every property's score change is now logged._
+
+### Added
+
+- **Score change log.** A property's score is never saved — it's recomputed from the
+  stored analysis and the settings every time it's shown — so a change can come from a
+  re-analysis, an edit, a rate change or a new scoring weight. Each full scoring pass now
+  compares every property against its last-known score and writes a row to the new
+  `score_log` table (address, listing date, time, old score, new score) when it moved.
+  Scores are compared at display precision (0.1), and moves to or from "unscored" count.
+  - **When it checks:** in the desktop app, on every portfolio load/refresh (startup,
+    save, delete, re-analyze) and now also right after **Save scoring** (which also fixes
+    the grid showing stale scores until the next refresh). In the CLI, at startup and after
+    each menu action that can move a score (add, edit, delete, price check, rates, CSV
+    import, re-analyze, scoring weights, financing).
+  - **First run sets a baseline only:** the last-known scores go into the new
+    `property_scores` table and nothing is logged until a score actually moves. A newly
+    added property is a baseline too, not a change.
+  - Browse the log in the DB explorer (`score_log`), or call `DataStore.load_score_log()`.
+  - Schema v7 (tables created on connect; no data migration).
+
+---
+
+## [5.7.2] — 2026-11-21
+
+_The Bank of Canada rate feed now actually moves the mortgage rates on existing
+databases; the shipped hold period matches the house setting._
 
 ### Fixed
 
-- **Status dashboard and Orphans report went stale after a rate add/edit.** Both views are
-  computed live from the database, but the Rates editor's **save-edit** and **add-city** handlers
-  only refreshed the rates grid and the portfolio — not the City-data views that depend on rate
-  completeness. So after you filled in a city's rents, its Status row still showed "missing
-  commercial/residential rates" and its properties still appeared under Orphans until you switched
-  sub-tabs or re-entered the City-data tab. Both handlers now call `_refresh_city_views()` after
-  saving and re-analyzing (the rate **delete** path already did), so Status and Orphans update in
-  place immediately.
+- **Existing databases never received settings keys added after they were first seeded,
+  so the live rate feed was silently inert.** Seeding inserts each config document only
+  when it is absent (`INSERT OR IGNORE`), so a key added to a shipped default later never
+  reached a database that already held that document. The case that bit: `financing.rate_base`
+  (the GoC 5-year anchor, v4.8). On a database seeded before it existed, the Bank of Canada
+  yield was fetched every day and shown in Settings, but `(fetched − anchor)` resolved to
+  `0.0` — every per-type mortgage rate sat at its authored midpoint while the form described
+  it as "priced over a live Bank of Canada base rate."
+  - **Boot migration (schema v6):** on next launch, each *settings* document (`financing`,
+    `score_weights`, `screener`, `underwriting`, `industrial_*`) gains any top-level key
+    its shipped default has and it lacks. Strictly additive — a key that is present is
+    never changed, so the hold period, weights and lending rules you have edited are kept.
+    The reference-data documents (`vacancy_rates`, `geographic_crosswalk`) are excluded.
+  - It runs once per database, so a key removed on purpose afterwards stays removed.
+  - **Run "Re-analyze all" after upgrading** to push the corrected rates into stored
+    results. On the live portfolio the shift is +0.04% (3.53% fetched vs the 3.49% anchor);
+    no score moves by more than 1 point (median −0.1).
+  - Adding a top-level key to a shipped default now requires registering the backfill at
+    the next schema version (noted beside `SCHEMA_VERSION` in `data/store.py`).
+
+### Changed
+
+- **Shipped hold-period default 10 → 25 years** (`financing.defaults.hold_years`), matching
+  the house setting. A live database keeps whatever it already stores; this only affects a
+  fresh or rebuilt one, which previously would have come up on a different horizon and
+  produced different IRRs and equity multiples. The Equity Multiple and IRR scoring ramps
+  were calibrated for a 10-year hold and have **not** been re-fitted — see the note under
+  Fix 3 in `docs/scoring-design.md`.
 
 ---
 

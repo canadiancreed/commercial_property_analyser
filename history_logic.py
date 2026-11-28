@@ -62,6 +62,36 @@ def record_status_change(history, old_status, new_status, today):
     return hist
 
 
+def normalize_score(value):
+    """A score as the app displays and compares it: a float rounded to one decimal
+    (``PropertyScorer`` rounds the adjusted score to 0.1), or ``None`` for an unscored
+    property. NaN / non-numeric values are treated as unscored."""
+    f = _to_float(value)
+    if f is None or f != f:          # f != f catches NaN
+        return None
+    return round(f, 1)
+
+
+def diff_scores(previous, current):
+    """Compare the last-known scores with freshly computed ones (v5.8.0 score log).
+
+    ``previous`` and ``current`` map a property key (``(address, listing_date)``) to a
+    score (float or ``None`` for unscored). Returns ``[(key, old, new), ...]`` — one
+    tuple per key in BOTH maps whose normalized score differs, including a move to or
+    from unscored. A key only in ``current`` is a first sighting (no prior score to
+    change from), so it is not a change; a key only in ``previous`` (property not in
+    this sweep) is ignored. Inputs are never mutated.
+    """
+    changes = []
+    for key, new in current.items():
+        if key not in previous:
+            continue
+        old_n, new_n = normalize_score(previous[key]), normalize_score(new)
+        if old_n != new_n:
+            changes.append((key, old_n, new_n))
+    return changes
+
+
 def build_timeline(record):
     """Build a chronological, display-ready timeline for one property record.
 
