@@ -6,6 +6,42 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [5.10.0] — 2026-11-27
+
+_New screen: which 5+ unit listings CMHC MLI financing can buy within a cash cap._
+
+### Added
+
+- **CMHC MLI cash-cap screen** (CLI menu `m`; desktop app → Reports → "CMHC MLI
+  cash-cap screen"; rules in `docs/mli-screen.md`). For every existing listing with 5+
+  residential units:
+  - **Affordability tier:** rents vs. 30% of the market's median renter income →
+    MLI Select 100 / 70 / 50 pts or MLI Standard. Vacant units are reported both ways,
+    and every Select result carries the 10-year commitment flag.
+  - **Normalized NOI:** 3% vacancy, plus ad expenses topped up with management /
+    reserve / repairs, or a 40% ratio when the ad states none. Shown next to the ad's
+    NOI and cap rate.
+  - **Maximum loan** = the lowest of LTV × price, LTV × lending value, the 1.10 DCR
+    limit and 4 × net worth, with the binding limit named. The CMHC premium (2025
+    schedule, amortization surcharge, Select discounts) is added on top.
+  - **Cash required** at the asking price and the **maximum affordable price** under
+    the cash cap. Final flag: `FITS_CASH_CAP` / `OVER_CASH_CAP` / `UNVERIFIABLE` /
+    `FAILS_DCR`.
+  - **Bulk view:** listings that fit, ranked by normalized cap rate then max price.
+    Click a row for the detail and every assumed input.
+- **Median renter income importer:** `scripts/import_median_renter_income.py FILE.xlsx`
+  loads CMHC's XLSX (standard library only, so no new dependency) into the
+  `median_renter_income` app_data doc with its data year. Markets match at the exact
+  level, then comparable centre (StatCan CMA/CA), then provincial. Until a file is
+  imported, every tier reads UNVERIFIABLE and listings run at MLI Standard terms.
+- New config doc `mli_screen` (seeded on first read): every assumed value (cash cap,
+  net worth, rate, cap rate, expense allowances, tier terms, premium schedule) is
+  editable there.
+- `RentResolver.unit_rents()`: per-bedroom-type monthly rents, priced by the same rule
+  as the rent total (the shared `_unit_monthly` helper).
+
+---
+
 ## [5.8.0] — 2026-11-25
 
 _Every property's score change is now logged._
