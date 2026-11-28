@@ -6,6 +6,47 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [5.9.0] — 2026-11-25
+
+_New report: which properties fall under which regulations, by door count._
+
+### Added
+
+- **Regulation thresholds report** (CLI menu `g`; desktop app → Reports → "Regulation
+  thresholds"). Tags every property with the Canadian rules its unit (door) count puts it
+  under — plus floors, estimated footprint, province and city where a rule needs them:
+  - All provinces: commercial (not residential) mortgage at 5+ units (lender convention);
+    building code Part 3 over 3 storeys or a 600 m² footprint.
+  - Federal: CMHC MLI Standard / Select (reuses the app's own eligibility check, so the
+    mixed-use 30% rule is applied); GST/HST purpose-built rental rebate unit test (4+ units,
+    new build / conversion only).
+  - Ontario: MPAC multi-residential tax class (7+ units); Bill 23 room to add units
+    as-of-right (fewer than 3); RentSafeTO (Toronto, 10+ units and 3+ storeys).
+  - Quebec: 6+ dwelling municipal tax rate. Newfoundland & Labrador: 4+ units fall outside
+    the MAA residential category.
+  - Each rule shows its threshold, a confidence level (Verified / Convention / Verify) and a
+    source link. Rules with no door threshold (ON rent guideline, NB 3% and NS 5% rent caps,
+    Halifax rental registry) are listed for context.
+  - Filters for status (active by default), province, rule and min / max doors; a door-count
+    band table (cut at 3, 4, 5, 6, 7, 10) by province; click a rule to filter to it.
+  - Screening aid, not legal advice — thresholds researched Nov 2026.
+- **Regulations in the Investment Report popup.** Each property's detail popup now has a
+  "Regulations (by door count)" section listing the rules it falls under, with the
+  property-specific reason, confidence and source link.
+- **Score with and without each financing rule.** Two of the rules change the score through
+  financing: the 1–4 / 5+ unit split and CMHC MLI. For those, both the regulation report
+  (new Score column, "→ X without (±Δ)" on the rule, and a per-rule "Score effect if
+  removed" average and range) and the popup ("Score 74.4 → 48.7 without this rule (−25.7)")
+  show what the property would score if the rule didn't apply. Red = the rule costs the
+  property points, green = it adds points.
+  - How: the property is re-analysed twice in memory — as-is and with the rule switched off
+    via the new `financing_config.rules_disabled(...)` (finance as ≤ 4 units / never route
+    to CMHC) — and the difference is added to the score the app shows. Nothing is saved.
+    Logic in `analysis/rule_impact.py`; ~3 s across the full portfolio.
+  - Example (live data): 1028 Johnson St, Kingston (5 units) scores 52.4 and would score
+    74.8 (+22.4) without the 5+ rule — a sub-$1M loan can't get MLI, so 5 units means
+    commercial terms instead of 1–4 residential ones.
+
 ## [5.8.0] — 2026-11-25
 
 _Every property's score change is now logged._

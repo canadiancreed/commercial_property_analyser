@@ -22,6 +22,8 @@ from reporting.negotiation_report import NegotiationReportGenerator
 from reporting.vacancy_report import VacancyReportGenerator
 from reporting.price_drop_report import PriceDropReportGenerator
 from reporting.benchmark_report import BenchmarkReportGenerator
+from reporting.regulation_report import RegulationReportGenerator
+from analysis.rule_impact import portfolio_scoring, property_impacts
 from scraping.realtor_scraper import RealtorScraper, OUTCOME_FOUND
 from scraping.price_comparator import compare
 from scoring.scorer import PropertyScorer
@@ -87,6 +89,7 @@ class PropertyMenu(RateEditorMixin, ConfigEditorMixin, CsvHandlerMixin):
         self._vac_rpt = VacancyReportGenerator()
         self._drop_rpt = PriceDropReportGenerator()
         self._bench_rpt = BenchmarkReportGenerator()
+        self._reg_rpt = RegulationReportGenerator()
         self._scan_existing_cities()
 
     def _scan_existing_cities(self):
@@ -131,6 +134,7 @@ class PropertyMenu(RateEditorMixin, ConfigEditorMixin, CsvHandlerMixin):
             print("  v  Open vacancy sensitivity")
             print("  d  Open price drop alerts")
             print("  b  Open cap-rate & $/sqft benchmarking")
+            print("  g  Open regulation thresholds (by door count)")
             print("  p  Check realtor.ca prices (all properties)")
             print("  7  Edit commercial rent rates")
             print("  8  Edit residential rent rates")
@@ -156,6 +160,7 @@ class PropertyMenu(RateEditorMixin, ConfigEditorMixin, CsvHandlerMixin):
             elif choice == "v": self._open_vacancy_report()
             elif choice == "d": self._open_price_drop_report()
             elif choice == "b": self._open_benchmark_report()
+            elif choice == "g": self._open_regulation_report()
             elif choice == "p": self._price_check()
             elif choice == "7": self._edit_commercial_rates()
             elif choice == "8": self._edit_residential_rates()
@@ -712,8 +717,10 @@ class PropertyMenu(RateEditorMixin, ConfigEditorMixin, CsvHandlerMixin):
         for p in props:
             scored  = self._scorer.score_property(p)
             targets = self._scorer.solve_targets(p, self._record_to_prop, CommercialPropertyAnalyzer, self._resolver)
+            impacts = property_impacts(p, self._resolver, self._scorer,
+                                       CommercialPropertyAnalyzer, scored.get("score"))
             print(".", end="", flush=True)
-            rows.append(self._build_report_row(p, scored, targets))
+            rows.append(self._build_report_row(p, scored, targets, impacts))
         print(" done.")
         self._prop_rpt.open_in_browser(rows)
 
@@ -800,6 +807,15 @@ class PropertyMenu(RateEditorMixin, ConfigEditorMixin, CsvHandlerMixin):
             rows.append(self._build_report_row(p, scored, {}))
         print(" done.")
         self._bench_rpt.open_in_browser(rows)
+
+    def _open_regulation_report(self):
+        props = self._store.load_properties()
+        if not props:
+            print("\n  No properties on file.")
+            return
+        print("  Building regulation thresholds (scores with / without each rule)...")
+        scoring = portfolio_scoring(props, self._resolver, self._scorer, CommercialPropertyAnalyzer)
+        self._reg_rpt.open_in_browser(props, scoring)
 
     @staticmethod
     def _price_check_key(p: dict) -> str:

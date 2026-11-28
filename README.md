@@ -1,4 +1,4 @@
-# Commercial Property Analyser v5.8.0
+# Commercial Property Analyser v5.9.0
 
 A terminal-based tool for evaluating Canadian commercial real estate investments. It calculates key performance metrics (Cap Rate, NOI, DSCR, IRR, Cash-on-Cash, Equity Multiple, and more), scores properties against configurable thresholds, ranks cities by investment opportunity, and generates HTML reports — all from a single interactive menu backed by a local SQLite database.
 
@@ -95,7 +95,8 @@ commercial_property_analyser_v2/
 │   ├── negotiation_report.py  # NegotiationReportGenerator — bid anchors for active deals
 │   ├── vacancy_report.py      # VacancyReportGenerator — cash flow at 100/85/75/60% occupancy
 │   ├── price_drop_report.py   # PriceDropReportGenerator — listings cut below original list
-│   └── benchmark_report.py    # BenchmarkReportGenerator — $/sqft & cap rate vs peer comps
+│   ├── benchmark_report.py    # BenchmarkReportGenerator — $/sqft & cap rate vs peer comps
+│   └── regulation_report.py   # RegulationReportGenerator — rules triggered by door count
 │
 ├── ui/                        # Interactive terminal menu (excluded from coverage)
 │   ├── menu.py                # PropertyMenu — main loop, CRUD, analysis view, helpers
@@ -134,7 +135,8 @@ commercial_property_analyser_v2/
     ├── test_negotiation_report.py
     ├── test_vacancy_report.py
     ├── test_price_drop_report.py
-    └── test_benchmark_report.py
+    ├── test_benchmark_report.py
+    └── test_regulation_report.py
 ```
 
 ---
@@ -300,6 +302,7 @@ price-drop-velocity and break-even-occupancy thresholds live in `config/screener
 | `vacancy_report.py` | **`VacancyReportGenerator`** — stress-tests each income property by recomputing cap rate and annual cash flow at 100 / 85 / 75 / 60% occupancy, holding debt service constant. Debt service comes from the province-aware `MortgageCalculator`. Interactive: click-to-sort columns and filters for minimum score and "stays cash-flow positive at a chosen occupancy". |
 | `price_drop_report.py` | **`PriceDropReportGenerator`** — listings whose current asking has fallen below their original list price. Interactive: click-to-sort columns (default largest drop first) and filters for minimum drop % and status. |
 | `benchmark_report.py` | **`BenchmarkReportGenerator`** — compares each property's $/sqft and cap rate against the average of comparable listings, preferring the tightest comp set available (city+type → province+type → type-wide) and excluding the property from its own average. Flags each as underpriced / at market / overpriced. Interactive: click-to-sort columns and filters for verdict and minimum comp count. |
+| `regulation_report.py` | **`RegulationReportGenerator`** — tags each property with the Canadian rules its unit (door) count puts it under (commercial lending, CMHC MLI, GST/HST rental rebate, building code Part 3, Ontario multi-res tax class / Bill 23 / RentSafeTO, Quebec 6+ dwellings, NL 4+ units). Rules are data (`RULES`: threshold, jurisdiction, confidence, source link); classification is server-side (`classify`), where each rule exists is `_rule_applies_in`. Built straight from stored records — no scoring. Interactive: filters for status, province, rule and door range; door-count band table by province. |
 
 ---
 
@@ -384,6 +387,7 @@ Re-analyze (`r`) to apply changes.
   v  Open vacancy sensitivity
   d  Open price drop alerts
   b  Open cap-rate & $/sqft benchmarking
+  g  Open regulation thresholds (by door count)
   p  Check realtor.ca prices (all properties)
   7  Edit commercial rent rates
   8  Edit residential rent rates
@@ -437,6 +441,9 @@ Each opens a single-purpose HTML report in the browser, built from the same scor
 - **`v` Vacancy Sensitivity** — cap rate and annual cash flow for every income property at 100 / 85 / 75 / 60% occupancy, with debt service held constant, to show how much vacancy each deal can absorb. Filters: minimum score, and "stays cash-flow positive at a chosen occupancy".
 - **`d` Price Drop Alerts** — listings now priced below their original list price, largest cut first. Filters: minimum drop % and status.
 - **`b` Cap-Rate & $/sqft Benchmarking** — every property's price-per-sqft and cap rate against the average of comparable listings (city+type, then province+type, then type-wide), flagged underpriced / at market / overpriced. Filters: verdict and minimum comp count.
+
+**Regulation thresholds (option `g`)**
+Which properties fall under which rules, by unit (door) count — e.g. commercial mortgage at 5+, CMHC MLI, the GST/HST rental rebate unit test at 4+, Ontario's multi-residential tax class at 7+, RentSafeTO at 10+ units and 3+ storeys in Toronto, Quebec's 6+ dwelling tax rate. Each rule shows its threshold, a confidence level and a source link; click a rule to filter to it. The two rules that change financing (5+ units, CMHC MLI) also show each property's score and the score it would have without the rule — computed by re-analysing with `financing_config.rules_disabled(...)` (`analysis/rule_impact.py`); the same appears in the Investment Report popup. Also a door-count band table by province. A screening aid, not legal advice — thresholds researched Nov 2026; update `RULES` in `reporting/regulation_report.py` when they change.
 
 **Price check (option p)**
 Drives a real browser to look each stored property up on realtor.ca and reports which prices have dropped, risen, or been delisted since you saved them. Progress is checkpointed so a long sweep can be resumed.

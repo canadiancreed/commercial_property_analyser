@@ -90,6 +90,8 @@ from reporting.deal_watchlist_report import DealWatchlistReportGenerator
 from reporting.negotiation_report import NegotiationReportGenerator
 from reporting.vacancy_report import VacancyReportGenerator
 from reporting.price_drop_report import PriceDropReportGenerator
+from reporting.regulation_report import RegulationReportGenerator
+from analysis.rule_impact import portfolio_scoring, property_impacts
 from reporting.benchmark_report import BenchmarkReportGenerator
 from reporting.sensitivity_report import SensitivityReportGenerator
 from reporting.proforma_report import ProformaReportGenerator
@@ -150,6 +152,7 @@ nego_rpt  = NegotiationReportGenerator()
 vac_rpt   = VacancyReportGenerator()
 drop_rpt  = PriceDropReportGenerator()
 bench_rpt = BenchmarkReportGenerator()
+reg_rpt   = RegulationReportGenerator()
 sens_rpt  = SensitivityReportGenerator()
 pf_rpt    = ProformaReportGenerator()
 cmp_rpt   = ComparisonReportGenerator()
@@ -1020,13 +1023,23 @@ async def open_url_import():
 # Every generator already exposes render()->str, and the row shapes come from the
 # same build_report_row() the CLI uses. Reports that need lever-solving targets
 # (investment, negotiation) call solve_targets per property; the rest don't.
-def _rows_with_targets() -> list:
+def _rows_with_targets(with_rule_impacts: bool = False) -> list:
     rows = []
     for p in store.load_properties():
         scored  = scorer.score_property(p)
         targets = scorer.solve_targets(p, record_to_prop, CommercialPropertyAnalyzer, resolver)
-        rows.append(build_report_row(p, scored, targets))
+        impacts = (property_impacts(p, resolver, scorer, CommercialPropertyAnalyzer,
+                                    scored.get("score")) if with_rule_impacts else None)
+        rows.append(build_report_row(p, scored, targets, impacts))
     return rows
+
+
+def _regulation_html() -> str:
+    """Regulation thresholds report, with each property's score and the score it
+    would have without each financing rule it falls under."""
+    props = store.load_properties()
+    return reg_rpt.render(props, portfolio_scoring(props, resolver, scorer,
+                                                   CommercialPropertyAnalyzer))
 
 
 def _rows_simple() -> list:
@@ -1111,13 +1124,14 @@ def _proforma_rows() -> list:
 
 
 REPORTS = [
-    ("Investment report",            "assessment",     lambda: prop_rpt.render(_rows_with_targets())),
+    ("Investment report",            "assessment",     lambda: prop_rpt.render(_rows_with_targets(with_rule_impacts=True))),
     ("City opportunity",             "location_city",  lambda: city_rpt.render(ranker.rank(store.load_properties()))),
     ("Deal watchlist",               "star",           lambda: watch_rpt.render(_rows_simple())),
     ("Negotiation targets",          "handshake",      lambda: nego_rpt.render(_rows_with_targets())),
     ("Vacancy sensitivity",          "warning",        lambda: vac_rpt.render(_rows_simple())),
     ("Price-drop alerts",            "trending_down",  lambda: drop_rpt.render(_rows_simple())),
     ("Cap-rate & $/sqft benchmarks", "bar_chart",      lambda: bench_rpt.render(_rows_simple())),
+    ("Regulation thresholds",        "gavel",          lambda: _regulation_html()),
     ("Deal sensitivity",             "grid_on",        lambda: sens_rpt.render(_sensitivity_rows())),
     ("Cash-flow proforma",           "table_chart",    lambda: pf_rpt.render(_proforma_rows())),
     ("Shortlist comparison",         "compare_arrows", lambda: cmp_rpt.render(_rows_simple())),
