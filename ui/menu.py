@@ -20,6 +20,7 @@ from reporting.price_check_report import PriceCheckReportGenerator
 from reporting.deal_watchlist_report import DealWatchlistReportGenerator
 from reporting.negotiation_report import NegotiationReportGenerator
 from reporting.vacancy_report import VacancyReportGenerator
+from reporting.mli_screen_report import MLIScreenReportGenerator
 from reporting.price_drop_report import PriceDropReportGenerator
 from reporting.benchmark_report import BenchmarkReportGenerator
 from reporting.regulation_report import RegulationReportGenerator
@@ -87,6 +88,7 @@ class PropertyMenu(RateEditorMixin, ConfigEditorMixin, CsvHandlerMixin):
         self._watch_rpt = DealWatchlistReportGenerator()
         self._nego_rpt = NegotiationReportGenerator()
         self._vac_rpt = VacancyReportGenerator()
+        self._mli_rpt = MLIScreenReportGenerator()
         self._drop_rpt = PriceDropReportGenerator()
         self._bench_rpt = BenchmarkReportGenerator()
         self._reg_rpt = RegulationReportGenerator()
@@ -134,7 +136,7 @@ class PropertyMenu(RateEditorMixin, ConfigEditorMixin, CsvHandlerMixin):
             print("  v  Open vacancy sensitivity")
             print("  d  Open price drop alerts")
             print("  b  Open cap-rate & $/sqft benchmarking")
-            print("  g  Open regulation thresholds (by door count)")
+            print("  m  Open CMHC MLI cash-cap screen (5+ units)")
             print("  p  Check realtor.ca prices (all properties)")
             print("  7  Edit commercial rent rates")
             print("  8  Edit residential rent rates")
@@ -160,7 +162,7 @@ class PropertyMenu(RateEditorMixin, ConfigEditorMixin, CsvHandlerMixin):
             elif choice == "v": self._open_vacancy_report()
             elif choice == "d": self._open_price_drop_report()
             elif choice == "b": self._open_benchmark_report()
-            elif choice == "g": self._open_regulation_report()
+            elif choice == "m": self._open_mli_screen()
             elif choice == "p": self._price_check()
             elif choice == "7": self._edit_commercial_rates()
             elif choice == "8": self._edit_residential_rates()
@@ -779,6 +781,14 @@ class PropertyMenu(RateEditorMixin, ConfigEditorMixin, CsvHandlerMixin):
             rows.append(self._build_report_row(p, scored, {}))
         print(" done.")
         self._vac_rpt.open_in_browser(rows)
+
+    def _open_mli_screen(self):
+        props = self._store.load_properties()
+        if not props:
+            print("\n  No properties on file.")
+            return
+        print("  Screening 5+ unit listings for CMHC MLI financing...", flush=True)
+        self._mli_rpt.open_in_browser(props, self._resolver)
 
     def _open_price_drop_report(self):
         props = self._store.load_properties()

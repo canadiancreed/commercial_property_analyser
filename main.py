@@ -5,7 +5,7 @@ from version import __version__
 from data.store import DataStore, CommercialRentLoader, ResidentialRentLoader
 from analysis.rent_resolver import RentResolver
 from analysis import (financing_config, screener_config, underwriting_config,
-                      industrial_config, vacancy_resolver)
+                      industrial_config, vacancy_resolver, median_income, mli_screen)
 from form_logic import clean_address
 from ui.menu import PropertyMenu
 
@@ -23,6 +23,8 @@ if __name__ == "__main__":
     underwriting_config.set_store(store)
     industrial_config.set_store(store)
     vacancy_resolver.set_store(store)
+    median_income.set_store(store)
+    mli_screen.set_store(store)
     resolver = RentResolver(
         commercial_loader  = CommercialRentLoader(store),
         residential_loader = ResidentialRentLoader(store),

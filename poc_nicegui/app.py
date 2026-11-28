@@ -97,6 +97,7 @@ from reporting.sensitivity_report import SensitivityReportGenerator
 from reporting.proforma_report import ProformaReportGenerator
 from reporting.comparison_report import ComparisonReportGenerator
 from reporting.pipeline_report import PipelineReportGenerator
+from reporting.mli_screen_report import MLIScreenReportGenerator
 from models.property_input import PropertyInput, UnitMix
 from models.constants import PROPERTY_TYPES, PROVINCE_CODES
 from version import __version__
@@ -120,6 +121,9 @@ screener_config.set_store(store)
 underwriting_config.set_store(store)
 industrial_config.set_store(store)
 vacancy_resolver.set_store(store)
+from analysis import median_income as _median_income, mli_screen as _mli_screen   # noqa: E402
+_median_income.set_store(store)
+_mli_screen.set_store(store)
 
 
 # ── Live base-rate feed (Bank of Canada GoC 5yr) ─────────────────────────────
@@ -150,6 +154,7 @@ city_rpt  = CityReportGenerator()
 watch_rpt = DealWatchlistReportGenerator()
 nego_rpt  = NegotiationReportGenerator()
 vac_rpt   = VacancyReportGenerator()
+mli_rpt   = MLIScreenReportGenerator()
 drop_rpt  = PriceDropReportGenerator()
 bench_rpt = BenchmarkReportGenerator()
 reg_rpt   = RegulationReportGenerator()
@@ -1136,6 +1141,7 @@ REPORTS = [
     ("Cash-flow proforma",           "table_chart",    lambda: pf_rpt.render(_proforma_rows())),
     ("Shortlist comparison",         "compare_arrows", lambda: cmp_rpt.render(_rows_simple())),
     ("Pipeline summary",             "insights",       lambda: pipe_rpt.render(_rows_simple())),
+    ("CMHC MLI cash-cap screen",     "account_balance", lambda: mli_rpt.render_portfolio(store.load_properties(), resolver)),
 ]
 
 

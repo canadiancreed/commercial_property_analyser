@@ -256,6 +256,46 @@ class RentResolver:
         if self._store:
             self._store.log_missing_city(city, province, missing_type, property_types)
 
+    def _unit_monthly(self, unit_key, override, market, city_avg_rate, city):
+        """Monthly rent for one bedroom type: (monthly, source, imputed) or None when
+        there is no rate. One rule shared by the rent total and ``unit_rents``."""
+        if override is not None:
+            return override, "specified", False
+        note = f"{city} market"
+        if unit_key == "unknown" and unit_key in market and market[unit_key] and market[unit_key] > 0:
+            # Bedroom type unidentified — priced at the city's blended "unknown"
+            # rate, which stands in for "some type, we don't know which". Its
+            # true uncertainty is the spread across this city's bedroom-type rates.
+            return market[unit_key], note, True
+        if unit_key in market and market[unit_key] is not None and market[unit_key] > 0:
+            return market[unit_key], note, False
+        if city_avg_rate is not None:
+            return city_avg_rate, f"{city} avg (no {self.UNIT_LABELS[unit_key]} rate)", True
+        return None
+
+    def unit_rents(self, prop: PropertyInput) -> list:
+        """Per-bedroom-type monthly rents for a property's units, priced exactly as the
+        rent total is (owner-specified override, else the city market rate). Returns
+        [{"unit_type", "label", "count", "monthly", "source"}]; ``monthly`` is None
+        when the city has no rate for that type. Used by the MLI screen."""
+        mix = prop.unit_mix
+        if mix is None or mix.total_units == 0:
+            return []
+        market = self._residential.get_rates(prop.city, prop.province) if prop.city else None
+        market = market or {}
+        known = [v for v in market.values() if isinstance(v, (int, float)) and v > 0]
+        city_avg = sum(known) / len(known) if known else None
+        out = []
+        for unit_key, count, override in mix.unit_types():
+            if count == 0:
+                continue
+            priced = self._unit_monthly(unit_key, override, market, city_avg, prop.city)
+            out.append({"unit_type": unit_key, "label": self.UNIT_LABELS[unit_key],
+                        "count": count,
+                        "monthly": priced[0] if priced else None,
+                        "source": priced[1] if priced else "no rate"})
+        return out
+
     def _resolve_residential(self, city: str, province: str, mix: UnitMix) -> tuple:
         market = self._residential.get_rates(city, province)
         if market is None:
@@ -291,29 +331,13 @@ class RentResolver:
         for unit_key, count, override in mix.unit_types():
             if count == 0:
                 continue
-            imputed = False
-            if override is not None:
-                monthly = override
-                source  = "specified"
-            elif unit_key == "unknown" and unit_key in market and market[unit_key] and market[unit_key] > 0:
-                # Bedroom type unidentified — priced at the city's blended "unknown"
-                # rate, which stands in for "some type, we don't know which". Its
-                # true uncertainty is the spread across this city's bedroom-type rates.
-                monthly = market[unit_key]
-                source  = note
-                imputed = True
-            elif unit_key in market and market[unit_key] is not None and market[unit_key] > 0:
-                monthly = market[unit_key]
-                source  = note
-            elif city_avg_rate is not None:
-                monthly = city_avg_rate
-                source  = f"{city} avg (no {self.UNIT_LABELS[unit_key]} rate)"
-                imputed = True
-            else:
+            priced = self._unit_monthly(unit_key, override, market, city_avg_rate, city)
+            if priced is None:
                 lines.append(
                     f"{self.UNIT_LABELS[unit_key]} × {count} — ⚠ no rate for {city} (skipped)"
                 )
                 continue
+            monthly, source, imputed = priced
             annual  = monthly * count * 12
             total  += annual
             if imputed:
