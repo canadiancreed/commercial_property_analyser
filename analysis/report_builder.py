@@ -13,6 +13,7 @@ from datetime import date
 import history_logic
 from models.property_input import PropertyInput, UnitMix
 from analysis.financing_config import resolve_financing, mixed_use_commercial_gfa_share
+from reporting.regulation_report import regulation_tags
 
 
 def record_to_prop(p: dict) -> PropertyInput:
@@ -127,7 +128,9 @@ def log_score_changes(store, scorer, props=None) -> list:
         {score_key(p): scorer.score_property(p).get("score") for p in props})
 
 
-def build_report_row(p: dict, scored: dict, targets: dict) -> dict:
+def build_report_row(p: dict, scored: dict, targets: dict, rule_impacts: dict = None) -> dict:
+    """``rule_impacts`` (optional, analysis.rule_impact.property_impacts) adds the
+    score-without-the-rule to the regulation tags shown in the report popup."""
     return {
         "address": p.get("address", "—"), "mls": p.get("mls_number", "—"),
         "status": p.get("status", "—"), "city": p.get("city") or "",
@@ -161,4 +164,7 @@ def build_report_row(p: dict, scored: dict, targets: dict) -> dict:
         "hotel_occ": p.get("hotel_occupancy") or 0,
         "rent_breakdown": p.get("rent_breakdown", []),
         "history": history_logic.build_timeline(p),
+        # Door-count regulations this property falls under (the tags aren't scored;
+        # two of the rules change financing — their score effect rides along).
+        "regulations": regulation_tags(p, rule_impacts),
     }

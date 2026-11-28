@@ -39,6 +39,29 @@ _COMMENT = (
 
 _REQUIRED_DEFAULT_KEYS = ("down_payment_pct", "interest_rate", "term_years", "hold_years")
 
+from contextlib import contextmanager as _contextmanager
+from contextvars import ContextVar as _ContextVar
+
+# ── What-if rule switches ───────────────────────────────────────────────────
+# Two door-count rules change financing (and so the score): the 1-4 / 5+ unit
+# split and CMHC MLI. ``rules_disabled`` turns one off for the duration of a
+# ``with`` block so a caller can re-analyse a property "as if the rule didn't
+# apply" (see analysis/rule_impact.py). A ContextVar keeps it local to the
+# calling thread / task — nothing else in the app sees the switch.
+RULE_FIVE_PLUS = "five_plus"   # finance every building as if it had at most 4 units
+RULE_CMHC_MLI  = "cmhc_mli"    # never route to CMHC MLI (conventional terms instead)
+_disabled_rules = _ContextVar("financing_disabled_rules", default=frozenset())
+
+
+@_contextmanager
+def rules_disabled(*rules):
+    """Within the block, resolve financing as if the named rules didn't exist."""
+    token = _disabled_rules.set(_disabled_rules.get() | frozenset(rules))
+    try:
+        yield
+    finally:
+        _disabled_rules.reset(token)
+
 # App property-type strings (normalised) that route to the multi-family blocks,
 # split by unit count. "residential" (single/small rental) sits here too — the
 # 1-4 vs 5+ boundary, not the label, decides which lending regime applies.
@@ -413,7 +436,10 @@ def get_financing(property_type=None, units=None, loan_estimate=None,
         })
         return result
 
-    mli_cmhc, basis = _cmhc_eligibility(type_key, units, commercial_gfa_share, block, ptypes)
+    if RULE_CMHC_MLI in _disabled_rules.get():
+        mli_cmhc, basis = None, "conventional — CMHC MLI not applied (what-if)"
+    else:
+        mli_cmhc, basis = _cmhc_eligibility(type_key, units, commercial_gfa_share, block, ptypes)
 
     # Small-balance carve-out — applies to ANY MLI-routed type (multifamily AND
     # eligible mixed-use): an MLI lender declines a sub-floor balance regardless of
@@ -483,6 +509,8 @@ def resolve_financing(price, property_type=None, units=None,
     This is the single entry point the pipeline (_record_to_prop, the analyzer)
     uses so the loan-estimate routing lives entirely inside this module.
     ``commercial_gfa_share`` (mixed-use only) drives the CMHC 30% eligibility rule."""
+    if RULE_FIVE_PLUS in _disabled_rules.get() and units:
+        units = min(units, 4)
     loan_estimate = (price or 0) * conventional_max_ltv(property_type, units)
     return get_financing(property_type, units, loan_estimate=loan_estimate,
                          commercial_gfa_share=commercial_gfa_share)
