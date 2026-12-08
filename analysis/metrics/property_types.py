@@ -24,11 +24,12 @@ class HotelMetrics:
         self.nrevpar_mid   = self.revpar * (1 - self.NREVPAR_DIST_COST_MID)
         self.nrevpar_high  = self.revpar * (1 - self.NREVPAR_DIST_COST_HIGH)
         self.rev_per_room = (annual_revenue / rooms) if rooms else 0
-        self.gop_amount   = annual_revenue * (1 - prop.expense_ratio)
-        self.gop_margin   = (1 - prop.expense_ratio) * 100
+        expense_ratio     = prop.expense_ratio_applied
+        self.gop_amount   = annual_revenue * (1 - expense_ratio)
+        self.gop_margin   = (1 - expense_ratio) * 100
         self.ffe_reserve  = annual_revenue * self.FF_E_RESERVE_RATIO
         occupied_nights   = rooms * occupancy * 365 if rooms else 0
-        total_expenses    = annual_revenue * prop.expense_ratio
+        total_expenses    = annual_revenue * expense_ratio
         self.cpor         = (total_expenses / occupied_nights) if occupied_nights else 0
 
     def _revpar_grade(self) -> str:

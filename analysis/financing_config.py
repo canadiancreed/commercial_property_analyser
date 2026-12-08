@@ -21,7 +21,7 @@ split (1-4 vs 5+), and the multi_family_5plus small-balance-conventional-vs-CMHC
 decision.
 
 (Expense ratio is deliberately NOT here: it is set globally *by property type*
-and lease via models/constants.py EXPENSE_RATIO_DEFAULTS.)
+and lease via analysis/expense_ratio_config.py — the `expense_ratios` config document.)
 """
 _COMMENT = (
     "Global financing assumptions. TWO LAYERS: 'defaults' holds the house-wide "

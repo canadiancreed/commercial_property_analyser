@@ -425,10 +425,11 @@ class PropertyMenu(RateEditorMixin, ConfigEditorMixin, CsvHandlerMixin):
             print(f"  Created: {created}   Last modified: {modified}")
             # Down payment / rate / amortization resolve automatically from the
             # per-type financing config at analysis time — not shown or edited here.
-            _er = p.get("expense_ratio")
-            _er_str = f"{_er*100:.0f}%" if isinstance(_er, (int, float)) else "auto"
-            print(f"  Expense ratio: {_er_str} — set globally by property type/lease "
-                  f"(change via type or lease, not per property)")
+            from analysis import expense_ratio_config
+            _er = expense_ratio_config.resolve(
+                p.get("property_type"), p.get("lease_type"), p.get("expense_ratio"))
+            print(f"  Expense ratio: {_er.rate*100:.4g}% ({_er.label}) — set in Settings "
+                  f"by property type/lease; re-read on every analysis")
             print(self.THIN_DIVIDER)
             for num, label, key, _, special in FIELDS:
                 cur = current_display(key, special)

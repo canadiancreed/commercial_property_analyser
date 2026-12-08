@@ -17,7 +17,7 @@ import pytest
 from unittest.mock import MagicMock
 
 from models.property_input import PropertyInput
-from models.constants import EXPENSE_RATIO_DEFAULTS
+from analysis.expense_ratio_config import load_expense_ratio_config
 from analysis.financing_config import resolve_financing
 from analysis.rent_resolver import RentResolver
 from analysis.analyzer import CommercialPropertyAnalyzer
@@ -135,8 +135,9 @@ def test_tm4_pure_residential_ignores_nnn_tag():
         p = PropertyInput(original_price=1, asking_price=1, total_sq_ft=1, property_taxes=0,
                           down_payment_pct=0.2, interest_rate=0.05, term_years=25,
                           property_type=t, lease_type="NNN")
-        assert p.expense_ratio == EXPENSE_RATIO_DEFAULTS[t.lower()]
-        assert p.expense_ratio != EXPENSE_RATIO_DEFAULTS["nnn"]
+        cfg = load_expense_ratio_config()
+        assert p.expense_ratio_applied == cfg["by_type"][t.lower()]
+        assert p.expense_ratio_applied != cfg["nnn"]
 
 
 def test_tm4_component_residential_ratio_is_tag_invariant():

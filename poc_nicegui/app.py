@@ -73,7 +73,8 @@ from data.store import DataStore, CommercialRentLoader, ResidentialRentLoader
 from analysis.rent_resolver import RentResolver
 from analysis.analyzer import CommercialPropertyAnalyzer, build_partial_record
 from analysis.report_builder import (
-    record_to_prop, build_report_row, reanalyze_properties, score_key)
+    record_to_prop, build_report_row, reanalyze_properties, score_key,
+    run_pending_reanalysis)
 import form_logic
 from analysis import financing_config, screener_config, underwriting_config, industrial_config
 from analysis import vacancy_resolver
@@ -124,6 +125,8 @@ vacancy_resolver.set_store(store)
 from analysis import median_income as _median_income, mli_screen as _mli_screen   # noqa: E402
 _median_income.set_store(store)
 _mli_screen.set_store(store)
+from analysis import expense_ratio_config   # noqa: E402
+expense_ratio_config.set_store(store)
 
 
 # ── Live base-rate feed (Bank of Canada GoC 5yr) ─────────────────────────────
@@ -147,6 +150,17 @@ resolver = RentResolver(
     residential_loader = ResidentialRentLoader(store),
     data_store         = store,
 )
+# One-time re-analysis owed by a data migration (v5.11.0: expense ratios now follow
+# Settings instead of a value frozen on each record). Runs before the UI is served so
+# no page ever shows results computed at the old ratios; a no-op on every later start.
+try:
+    _pending = run_pending_reanalysis(store, resolver, CommercialPropertyAnalyzer)
+    if _pending:
+        print(f"Re-analysed {_pending['updated']}/{_pending['total']} listings — "
+              f"{_pending['reason']}.")
+except Exception as _e:   # never block start-up; the flag stays set and retries next start
+    print(f"One-time re-analysis did not complete ({_e}); it will retry on the next start.")
+
 scorer    = PropertyScorer(store)
 ranker    = CityRanker(scorer)
 prop_rpt  = PropertyReportGenerator()
@@ -751,8 +765,10 @@ def dynamic_form():
         if _annual_cap:
             ui.label(_annual_cap).classes("text-xs text-emerald-700")
         ui.label("Direct total rent overrides every component calculation (use only when you "
-                 "have one in-place figure). Blank expense ratio = property-type default; blank "
-                 "vacancy = regional resolver; blank NOI growth = house default.").classes(
+                 "have one in-place figure). Blank expense ratio = the ratio set in Settings for "
+                 "the property type, re-read on every analysis (a value here is a per-listing "
+                 "override); blank vacancy = regional resolver; blank NOI growth = house "
+                 "default.").classes(
             "text-xs text-slate-500")
         FIELDS["notes"] = ui.textarea("Notes", value=pv("notes", "")).props("autogrow outlined").classes("w-full mt-1")
 
@@ -1500,6 +1516,110 @@ def _financing_types_card():
             ui.button("Save raw JSON", icon="save", on_click=save_json).props("outline no-caps dense").classes("mt-1")
 
 
+def _expense_ratio_card():
+    """Edit the operating-expense ratios (the `expense_ratios` config document, plus the
+    mixed-use commercial ratio that lives in the `screener` document). Every listing reads
+    its ratio from here each time it is analysed, so saving re-analyses the portfolio and
+    the change applies at once — nothing has to be edited per listing."""
+    import copy as _copy
+    import json as _json
+    cfg = _copy.deepcopy(expense_ratio_config.load_expense_ratio_config())
+    mixed_key = "mixed_use_commercial_gross_expense_ratio"
+    mixed_cur = screener_config.load_screener_config().get(mixed_key)
+
+    def _label(key):
+        return "-".join(w.capitalize() for w in key.split("-"))
+
+    def _pct(label, value, hint=None):
+        w = ui.number(label, value=(round(value * 100, 4) if isinstance(value, (int, float)) else None),
+                      suffix="%", format="%.4g", min=0, max=99.99).props("dense").classes("w-44")
+        if hint:
+            w.tooltip(hint)
+        return w
+
+    with ui.card().classes("w-full rounded-xl border border-slate-200 shadow-sm mt-4 mb-4"):
+        with ui.row().classes("items-center gap-2 mb-1"):
+            ui.icon("percent").classes("text-blue-600")
+            ui.label("Expense ratios").classes("font-semibold text-slate-800")
+        ui.label("Share of effective gross income spent running the building. Every listing "
+                 "uses the ratio for its property type, read again each time it is analysed. "
+                 "Saving re-analyses all listings so the change applies at once. A listing with "
+                 "its own Expense ratio entered on the form keeps that override.").classes(
+            "text-xs text-slate-500 mb-2")
+        type_inputs = {}
+        with ui.row().classes("w-full gap-3"):
+            for key, val in cfg["by_type"].items():
+                type_inputs[key] = _pct(_label(key), val, (cfg.get("sources") or {}).get(key))
+        ui.separator().classes("my-2")
+        with ui.row().classes("w-full gap-3"):
+            nnn_in = _pct("NNN lease", cfg["nnn"], (cfg.get("sources") or {}).get("nnn"))
+            untyped_in = _pct("No type chosen yet", cfg["untyped"])
+            mixed_in = _pct("Mixed-Use: commercial part", mixed_cur)
+        ui.label("The NNN ratio replaces the type ratio on a commercial listing tagged NNN; it "
+                 "never applies to Multi-Family or Residential. Mixed-Use is worked out per "
+                 "part: the residential part uses the Residential ratio and the commercial part "
+                 "uses the ratio above, or the NNN ratio when the listing is tagged NNN.").classes(
+            "text-xs text-slate-400")
+
+        def _frac(widget, name):
+            v = widget.value
+            if v is None or not (0 <= float(v) < 100):
+                raise ValueError(f"{name}: enter a percentage from 0 up to 100.")
+            return round(float(v) / 100, 6)
+
+        async def _apply(new_cfg, new_mixed=None):
+            expense_ratio_config.save_expense_ratio_config(new_cfg)
+            if new_mixed is not None:
+                scr = store.read_config("screener")
+                scr[mixed_key] = new_mixed
+                store.write_config("screener", scr)
+                screener_config.load_screener_config(force_reload=True)
+            note = ui.notification("Saved — re-analysing all listings…", spinner=True, timeout=None)
+            try:
+                res = await asyncio.to_thread(reanalyze_properties, store, resolver,
+                                              CommercialPropertyAnalyzer)
+            finally:
+                note.dismiss()
+            refresh_portfolio()
+            ui.notify(f"Expense ratios saved and applied to {res['updated']}/{res['total']} "
+                      f"listings ({res['skipped']} skipped, {res['errors']} error(s)).",
+                      type="positive")
+
+        async def save_ratios():
+            try:
+                new_cfg = _copy.deepcopy(cfg)
+                for key, w in type_inputs.items():
+                    new_cfg["by_type"][key] = _frac(w, _label(key))
+                new_cfg["nnn"] = _frac(nnn_in, "NNN lease")
+                new_cfg["untyped"] = _frac(untyped_in, "No type chosen yet")
+                new_mixed = _frac(mixed_in, "Mixed-Use: commercial part")
+                await _apply(new_cfg, new_mixed)
+                cfg.clear(); cfg.update(new_cfg)
+            except (TypeError, ValueError, expense_ratio_config.ExpenseRatioConfigError) as e:
+                ui.notify(f"Could not save: {e}", type="warning")
+
+        ui.button("Save and re-analyze", icon="save", on_click=save_ratios).props("unelevated").classes("mt-2")
+
+        # Advanced: the whole document — warning ranges per type, source notes, extra types.
+        with ui.expansion("Advanced — warning ranges and full document (raw JSON)").classes("w-full mt-2"):
+            ta = ui.textarea(value=_json.dumps(cfg, indent=2, ensure_ascii=False)).props(
+                "outlined input-class=font-mono input-style=height:320px").classes("w-full")
+
+            async def save_json():
+                try:
+                    parsed = _json.loads(ta.value)
+                except Exception as e:
+                    ui.notify(f"Not valid JSON: {e}", type="warning"); return
+                try:
+                    await _apply(parsed)
+                    cfg.clear(); cfg.update(parsed)
+                except expense_ratio_config.ExpenseRatioConfigError as e:
+                    ui.notify(f"Rejected: {e}", type="warning")
+
+            ui.button("Save raw JSON and re-analyze", icon="save",
+                      on_click=save_json).props("outline no-caps dense").classes("mt-1")
+
+
 # ── Page 5: global settings (financing defaults + scoring formula) ─────────────
 def settings_tab():
     # Financing defaults
@@ -1569,6 +1689,9 @@ def settings_tab():
 
     # Per-asset-class lending rules (spreads / LTV / amortization / DSCR) + raw editor
     _financing_types_card()
+
+    # Operating-expense ratios by property type (applied to every listing)
+    _expense_ratio_card()
 
     # Scoring formula weights
     with ui.card().classes("w-full rounded-xl border border-slate-200 shadow-sm"):

@@ -7,11 +7,13 @@ from data.seeds.app_data_defaults import APP_DATA_DEFAULTS
 from data.seeds.rates import COMMERCIAL_RATES, RESIDENTIAL_RATES
 from data.seeds.cities import CITY_DEMOGRAPHICS, CITY_DISTANCES
 from data.seeds.mli_screen import MLI_SCREEN
+from data.seeds.expense_ratios import EXPENSE_RATIOS
 
 # config-table documents, by read_config name.
 CONFIG_DEFAULTS = dict(_CONFIG_DEFAULTS)
 CONFIG_DEFAULTS["geographic_crosswalk"] = GEOGRAPHIC_CROSSWALK
 CONFIG_DEFAULTS["mli_screen"] = MLI_SCREEN
+CONFIG_DEFAULTS["expense_ratios"] = EXPENSE_RATIOS
 
 __all__ = ["CONFIG_DEFAULTS", "APP_DATA_DEFAULTS", "GEOGRAPHIC_CROSSWALK",
            "COMMERCIAL_RATES", "RESIDENTIAL_RATES", "CITY_DEMOGRAPHICS", "CITY_DISTANCES"]

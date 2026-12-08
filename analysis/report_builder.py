@@ -13,6 +13,7 @@ from datetime import date
 import history_logic
 from models.property_input import PropertyInput, UnitMix
 from analysis.financing_config import resolve_financing, mixed_use_commercial_gfa_share
+from analysis import expense_ratio_config
 from reporting.regulation_report import regulation_tags
 
 
@@ -42,6 +43,7 @@ def record_to_prop(p: dict) -> PropertyInput:
         property_taxes=p.get("property_taxes", 0),
         down_payment_pct=fin["down_payment_pct"], interest_rate=fin["interest_rate"],
         term_years=fin["term_years"], hold_years=fin["hold_years"],
+        # Override only — None re-resolves from Settings on every analysis (v5.11.0).
         expense_ratio=p.get("expense_ratio", None), lease_type=p.get("lease_type", "Normal"),
         commercial_lease_expiry=p.get("commercial_lease_expiry"),
         construction_cost=p.get("construction_cost", 0) or 0,
@@ -115,6 +117,21 @@ def reanalyze_properties(store, resolver, analyzer_cls, predicate=None) -> dict:
             "considered": considered, "total": len(props), "issues": issues}
 
 
+def run_pending_reanalysis(store, resolver, analyzer_cls):
+    """Run the one-time full re-analysis a migration asked for (see
+    DataStore.reanalysis_pending) and clear the request. Returns the
+    reanalyze_properties counts with the ``reason`` added, or None when nothing was
+    pending. The flag is cleared only after the pass completes, so an interrupted
+    start-up simply retries next time."""
+    reason = store.reanalysis_pending()
+    if not reason:
+        return None
+    result = reanalyze_properties(store, resolver, analyzer_cls)
+    store.clear_reanalysis_pending()
+    result["reason"] = reason
+    return result
+
+
 def score_key(p: dict) -> tuple:
     """A property's identity for the score log — the table's UNIQUE (address, listing_date)."""
     return (p.get("address") or "", p.get("listing_date") or "")
@@ -157,7 +174,11 @@ def build_report_row(p: dict, scored: dict, targets: dict, rule_impacts: dict = 
         "original": p.get("original_price", 0), "taxes": p.get("property_taxes", 0),
         "down_pct": p.get("down_payment_pct", 0), "rate": p.get("interest_rate", 0),
         "term": p.get("term_years", 0), "hold": p.get("hold_years", 0),
-        "expense_ratio": p.get("expense_ratio", 0), "lease_type": p.get("lease_type", ""),
+        # The ratio the listing is analysed at (never the raw override field, which is
+        # None for a listing that follows Settings).
+        "expense_ratio": expense_ratio_config.applied_for_record(p),
+        "expense_ratio_source": p.get("expense_ratio_source"),
+        "lease_type": p.get("lease_type", ""),
         "results": p.get("results", []), "income_confidence": p.get("income_confidence"),
         "income_size_band": p.get("income_size_band"), "targets": targets,
         "hotel_rooms": p.get("hotel_rooms", 0) or 0, "hotel_adr": p.get("hotel_adr") or 0,

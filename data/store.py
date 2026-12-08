@@ -102,6 +102,44 @@ def _migrate_v6_backfill_config_keys(conn) -> None:
             (json.dumps(doc, ensure_ascii=False), now, name))
 
 
+REANALYSIS_PENDING_KEY = "reanalysis_pending"
+
+
+def _migrate_v8_clear_stored_expense_ratios(conn) -> None:
+    """v5.11.0: stop freezing the expense ratio on the record.
+
+    Until now every analysis wrote the RESOLVED ratio back into the record's
+    `expense_ratio` field and every re-analysis read it back as if it were a user
+    override, so a ratio never followed its type again: 178 listings created before
+    per-type ratios existed were still analysed at a flat 40% (hotels at 40% instead of
+    63%, multi-family at 40% instead of 45%), and a changed percentage could not reach
+    an existing record. From this version `expense_ratio` holds a deliberate per-listing
+    override only and the ratio is resolved from the `expense_ratios` config document on
+    every analysis.
+
+    A frozen default and a deliberate override are indistinguishable in the stored data,
+    so — by the owner's decision — every stored value is cleared. The stored `results`
+    still reflect the old ratios until the listings are re-analysed, so a meta flag asks
+    the app to do that once on its next start (the migration itself cannot: analysis
+    needs the rent resolver)."""
+    cleared = 0
+    for row in conn.execute("SELECT id, data FROM properties").fetchall():
+        try:
+            record = json.loads(row[1])
+        except ValueError:
+            continue
+        if not isinstance(record, dict) or record.get("expense_ratio") is None:
+            continue
+        record["expense_ratio"] = None
+        conn.execute("UPDATE properties SET data = ? WHERE id = ?",
+                     (json.dumps(record, ensure_ascii=False), row[0]))
+        cleared += 1
+    if cleared:
+        conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                     (REANALYSIS_PENDING_KEY, f"expense ratios now follow Settings "
+                                              f"({cleared} stored value(s) cleared)"))
+
+
 class DataStore:
     """
     Owns all JSON file loading and saving.
@@ -545,11 +583,15 @@ class DataStore:
     #   v7 — (v5.8.0) added the property_scores + score_log tables (score change log).
     #        Created via IF NOT EXISTS, so no data step: the first sweep after upgrade
     #        records a baseline score per property without logging any change.
-    SCHEMA_VERSION = 7
+    #   v8 — (v5.11.0) clear the expense ratio frozen on every property record, so the
+    #        ratio is resolved from the `expense_ratios` config document on each analysis,
+    #        and flag a one-time re-analysis (see reanalysis_pending).
+    SCHEMA_VERSION = 8
     _MIGRATIONS = {   # {target_version: callable(conn)} — tables auto-create; seeding is lazy
         4: _migrate_v4_fix_city_distance_keys,
         5: _migrate_v5_fix_rent_city_keys,
         6: _migrate_v6_backfill_config_keys,
+        8: _migrate_v8_clear_stored_expense_ratios,
     }
 
     def _connect(self) -> sqlite3.Connection:
@@ -725,6 +767,26 @@ class DataStore:
             )
             conn.commit()
             return True
+        finally:
+            conn.close()
+
+    def reanalysis_pending(self):
+        """The reason a full re-analysis is owed after a migration changed how stored
+        records are analysed, or None. The front-ends run the re-analysis once on
+        start-up and then call clear_reanalysis_pending()."""
+        conn = self._connect()
+        try:
+            row = conn.execute("SELECT value FROM meta WHERE key = ?",
+                               (REANALYSIS_PENDING_KEY,)).fetchone()
+        finally:
+            conn.close()
+        return row[0] if row else None
+
+    def clear_reanalysis_pending(self) -> None:
+        conn = self._connect()
+        try:
+            conn.execute("DELETE FROM meta WHERE key = ?", (REANALYSIS_PENDING_KEY,))
+            conn.commit()
         finally:
             conn.close()
 

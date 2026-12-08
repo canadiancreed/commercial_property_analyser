@@ -104,7 +104,7 @@ def test_upgrade_from_v6_creates_tables(tmp_path):
     s.record_scores({A: 70.0})
     assert s.record_scores({A: 60.0})[0]["new_score"] == 60.0
     conn = sqlite3.connect(path)
-    assert conn.execute("PRAGMA user_version").fetchone()[0] == DataStore.SCHEMA_VERSION == 7
+    assert conn.execute("PRAGMA user_version").fetchone()[0] == DataStore.SCHEMA_VERSION >= 7
     conn.close()
 
 

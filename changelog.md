@@ -6,6 +6,68 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [5.11.0] — 2026-12-08
+
+_Expense ratios are dynamic: read from Settings on every analysis, never stored per listing, never hardcoded._
+
+### Changed
+
+- **The expense ratio is resolved every time a listing is analysed** — from a new
+  `expense_ratios` settings document, by property type and lease
+  (`analysis/expense_ratio_config.py`). Change a percentage and every listing of that
+  type follows; change a listing's type or lease and it picks up the new ratio with no
+  extra step. Resolution order: per-listing override → NNN ratio (commercial listings
+  only, never Multi-Family or Residential) → type ratio → the "no type yet" ratio.
+- **Nothing is stored per listing.** A record's `expense_ratio` is now a deliberate
+  override or `None`. The ratio an analysis actually used is recorded separately as
+  `expense_ratio_applied` / `expense_ratio_source` (for Mixed-Use, the blended component
+  ratio), and that is what the reports show.
+- **No ratio is written in the Python.** Removed `EXPENSE_RATIO_DEFAULTS` and
+  `EXPENSE_RATIO_RANGES` from `models/constants.py`, the `0.40` fallback in
+  `models/property_input.py`, and `_DEF_EXPENSE_RATIO` in `reporting/vacancy_report.py`.
+  The shipped numbers live only in `data/seeds/expense_ratios.py` (unchanged values:
+  office 42%, retail 38%, industrial 33%, retail-office 41%, multi-family 45%,
+  residential 40%, hotel 63%, NNN 8%, no type 40%). The warning ranges moved with them.
+- The Expense Ratio report row labels a per-listing override: `55.0% (override)`.
+
+### Added
+
+- **Settings → Expense ratios** (desktop app): one field per property type, plus NNN,
+  "no type chosen yet" and the Mixed-Use commercial part. **Save and re-analyze** applies
+  the change to every listing at once. An Advanced panel edits the warning ranges and
+  the full document as raw JSON.
+- The listing form's **Expense ratio** field is an optional override, like Vacancy rate:
+  blank follows Settings; a typed value is kept across re-analysis.
+
+### Fixed
+
+- **Stale ratios on existing records.** Every analysis used to write the resolved ratio
+  back into the record and every re-analysis read it back as if the user had typed it,
+  so a ratio never followed its type again. 178 non-mixed-use records created before
+  per-type ratios existed were still analysed at a flat 40% (hotels at 40% instead of
+  63%, multi-family at 40% instead of 45%, NNN retail at 38–40% instead of 8%).
+- **Schema v8 migration:** clears the stored ratio on every record (a frozen default and
+  a deliberate value were indistinguishable, so all are cleared) and flags a one-time
+  full re-analysis, which both front-ends run on the next start (about 16 seconds for
+  1,050 records). On the live data at release: 47 active listings move by more than one
+  point, 17 by more than five; e.g. 111 St Lawrence St, Merrickville (hotel) 93.8 → 48.7
+  and 92 Courthouse Square, Goderich (hotel) 72.6 → 35.8. Records whose stored ratio
+  already matched their type, and all Mixed-Use records, are unchanged to the cent.
+- The vacancy stress report used the stale stored ratio for Mixed-Use; it now uses the
+  blended ratio the analysis applied.
+- `data/store.py` no longer fails to import: the schema-v5 migration was registered
+  under a name that a merge had renamed (`_migrate_v5_fix_st_marys_rent_keys` →
+  `_migrate_v5_fix_rent_city_keys`), which stopped the application from starting.
+
+### Notes
+
+- The Mixed-Use commercial ratio stays in the `screener` document
+  (`mixed_use_commercial_gross_expense_ratio`); it is edited from the same Settings card.
+- 14 records cannot be re-analysed (no market rent for the city, or a hotel / multi-family
+  record with no rooms / unit mix) and keep their previous results, as before.
+
+---
+
 ## [5.10.0] — 2026-11-27
 
 _New screen: which 5+ unit listings CMHC MLI financing can buy within a cash cap._
