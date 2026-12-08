@@ -548,7 +548,7 @@ class DataStore:
     SCHEMA_VERSION = 7
     _MIGRATIONS = {   # {target_version: callable(conn)} — tables auto-create; seeding is lazy
         4: _migrate_v4_fix_city_distance_keys,
-        5: _migrate_v5_fix_st_marys_rent_keys,
+        5: _migrate_v5_fix_rent_city_keys,
         6: _migrate_v6_backfill_config_keys,
     }
 
