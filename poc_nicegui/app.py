@@ -112,6 +112,8 @@ from nicegui import ui, app, native
 # below / via the config table — those are reference/config, not the user's property data.)
 store = DataStore(properties_path=str(DB_PATH), seed=True)
 store.ensure_seeded()   # populate config / app_data / rate + city tables from data/seeds
+if store.migration_backup:   # a schema upgrade just ran — say where the safety copy is
+    print(f"[CPA] Database upgraded; the previous version was saved to {store.migration_backup}")
 # One-time cleanup of legacy imports that stored 'street, city, province' in the address field.
 store.normalize_addresses(form_logic.clean_address)
 

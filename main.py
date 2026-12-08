@@ -19,6 +19,8 @@ if __name__ == "__main__":
     # v5.0.0: the DB is the single source of truth. Seed config/reference/rate/city data
     # from data/seeds on first run, then route every loader through the store.
     store.ensure_seeded()
+    if store.migration_backup:   # a schema upgrade just ran — say where the safety copy is
+        print(f"  Database upgraded; the previous version was saved to {store.migration_backup}")
     store.migrate_vacancy_rate_to_null()
     store.normalize_addresses(clean_address)  # one-time: strip city/province from legacy addresses
     financing_config.set_store(store)

@@ -38,6 +38,13 @@ _Expense ratios are dynamic: read from Settings on every analysis, never stored 
   the full document as raw JSON.
 - The listing form's **Expense ratio** field is an optional override, like Vacancy rate:
   blank follows Settings; a typed value is kept across re-analysis.
+- **Automatic backup before every database upgrade.** Before the first pending migration
+  step runs, `DataStore` writes a complete, verified copy of the database beside it,
+  named after the schema version it preserves (e.g.
+  `db/properties.backup-schema-v7-20261208-153012.db`), and both front-ends print where
+  it is. If the copy cannot be written the upgrade is refused and no data is changed.
+  To undo an upgrade, close the app and put the backup back as `properties.db`. Backups
+  are never deleted automatically; a brand-new database is not backed up.
 
 ### Fixed
 

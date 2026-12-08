@@ -2,7 +2,7 @@ import json
 import os
 import shutil
 import sqlite3
-from datetime import date
+from datetime import date, datetime
 
 
 def _migrate_v4_fix_city_distance_keys(conn) -> None:
@@ -161,6 +161,9 @@ class DataStore:
         # seed=True; tests leave it False for a controlled, empty DB (read_config /
         # read_app_data still resolve individual docs from the embedded defaults).
         self._seed = seed
+        # Path of the safety copy taken before a schema upgrade on this instance, or None
+        # (see _backup_before_migration). The front-ends report it on start-up.
+        self.migration_backup = None
 
     @staticmethod
     def _read(path: str) -> dict:
@@ -601,15 +604,87 @@ class DataStore:
             os.makedirs(parent, exist_ok=True)
         conn = sqlite3.connect(self._properties_path)
         conn.row_factory = sqlite3.Row
-        conn.executescript(self._SCHEMA)
-        self._apply_migrations(conn)
+        try:
+            conn.executescript(self._SCHEMA)
+            self._apply_migrations(conn)
+        except BaseException:
+            conn.close()       # never hold the file open after a refused / failed upgrade
+            raise
         return conn
 
+    class MigrationBackupError(RuntimeError):
+        """The pre-upgrade safety copy could not be written; nothing was migrated."""
+
+    @staticmethod
+    def _has_user_data(conn) -> bool:
+        """True when the database holds anything worth protecting. A brand-new file
+        (tables just created, nothing seeded yet) has nothing to back up."""
+        for table in ("properties", "config", "commercial_rents", "residential_rents"):
+            if conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone():   # trusted literals
+                return True
+        return False
+
+    def _backup_before_migration(self, conn, version: int) -> None:
+        """Write a complete copy of the database beside it BEFORE any migration step
+        runs, so an upgrade can always be undone by putting the copy back.
+
+        Migrations rewrite user data in place (v8 clears a field on every property
+        record) and the database is the only copy of that data, so an upgrade must
+        never be the first thing to touch it. The copy is taken with SQLite's online
+        backup API — consistent even with a journal present — and named after the
+        schema version it preserves:
+
+            properties.backup-schema-v7-20261208-153012.db
+
+        If the copy cannot be written the upgrade is REFUSED (MigrationBackupError)
+        and the database is left exactly as it was: starting without the upgrade is
+        recoverable, a migration without a backup is not. Backups are never deleted
+        automatically — there is one per schema upgrade, and removing them is the
+        owner's call."""
+        if not self._has_user_data(conn):
+            return
+        folder = os.path.dirname(os.path.abspath(self._properties_path))
+        stem, ext = os.path.splitext(os.path.basename(self._properties_path))
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        base = f"{stem}.backup-schema-v{int(version)}-{stamp}"
+        target, n = os.path.join(folder, base + (ext or ".db")), 1
+        while os.path.exists(target):          # never overwrite an earlier backup
+            n += 1
+            target = os.path.join(folder, f"{base}-{n}{ext or '.db'}")
+        try:
+            dest = sqlite3.connect(target)
+            try:
+                conn.backup(dest)
+            finally:
+                dest.close()
+            check = sqlite3.connect(target)
+            try:
+                ok = check.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+                same = (check.execute("SELECT COUNT(*) FROM properties").fetchone()[0]
+                        == conn.execute("SELECT COUNT(*) FROM properties").fetchone()[0])
+            finally:
+                check.close()
+            if not (ok and same):
+                raise sqlite3.DatabaseError("the copy did not verify against the original")
+        except (sqlite3.Error, OSError) as exc:
+            try:
+                if os.path.exists(target):
+                    os.remove(target)          # never leave a half-written "backup"
+            except OSError:
+                pass
+            raise self.MigrationBackupError(
+                f"Could not back up {self._properties_path} before upgrading it from schema "
+                f"v{version} to v{self.SCHEMA_VERSION} ({exc}). No data was changed. "
+                f"Free up space or fix the folder's permissions and start again.") from exc
+        self.migration_backup = target
+
     def _apply_migrations(self, conn) -> None:
-        """Run any pending forward migrations and stamp the schema version."""
+        """Back the database up, then run any pending forward migrations and stamp the
+        schema version."""
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         if version >= self.SCHEMA_VERSION:
             return
+        self._backup_before_migration(conn, version)
         for target in range(version + 1, self.SCHEMA_VERSION + 1):
             step = self._MIGRATIONS.get(target)
             if step is not None:
