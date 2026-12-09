@@ -2,7 +2,7 @@ import json
 import os
 import shutil
 import sqlite3
-from datetime import date
+from datetime import date, datetime
 
 
 def _migrate_v4_fix_city_distance_keys(conn) -> None:
@@ -102,6 +102,44 @@ def _migrate_v6_backfill_config_keys(conn) -> None:
             (json.dumps(doc, ensure_ascii=False), now, name))
 
 
+REANALYSIS_PENDING_KEY = "reanalysis_pending"
+
+
+def _migrate_v8_clear_stored_expense_ratios(conn) -> None:
+    """v5.11.0: stop freezing the expense ratio on the record.
+
+    Until now every analysis wrote the RESOLVED ratio back into the record's
+    `expense_ratio` field and every re-analysis read it back as if it were a user
+    override, so a ratio never followed its type again: 178 listings created before
+    per-type ratios existed were still analysed at a flat 40% (hotels at 40% instead of
+    63%, multi-family at 40% instead of 45%), and a changed percentage could not reach
+    an existing record. From this version `expense_ratio` holds a deliberate per-listing
+    override only and the ratio is resolved from the `expense_ratios` config document on
+    every analysis.
+
+    A frozen default and a deliberate override are indistinguishable in the stored data,
+    so — by the owner's decision — every stored value is cleared. The stored `results`
+    still reflect the old ratios until the listings are re-analysed, so a meta flag asks
+    the app to do that once on its next start (the migration itself cannot: analysis
+    needs the rent resolver)."""
+    cleared = 0
+    for row in conn.execute("SELECT id, data FROM properties").fetchall():
+        try:
+            record = json.loads(row[1])
+        except ValueError:
+            continue
+        if not isinstance(record, dict) or record.get("expense_ratio") is None:
+            continue
+        record["expense_ratio"] = None
+        conn.execute("UPDATE properties SET data = ? WHERE id = ?",
+                     (json.dumps(record, ensure_ascii=False), row[0]))
+        cleared += 1
+    if cleared:
+        conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                     (REANALYSIS_PENDING_KEY, f"expense ratios now follow Settings "
+                                              f"({cleared} stored value(s) cleared)"))
+
+
 class DataStore:
     """
     Owns all JSON file loading and saving.
@@ -123,6 +161,9 @@ class DataStore:
         # seed=True; tests leave it False for a controlled, empty DB (read_config /
         # read_app_data still resolve individual docs from the embedded defaults).
         self._seed = seed
+        # Path of the safety copy taken before a schema upgrade on this instance, or None
+        # (see _backup_before_migration). The front-ends report it on start-up.
+        self.migration_backup = None
 
     @staticmethod
     def _read(path: str) -> dict:
@@ -545,11 +586,15 @@ class DataStore:
     #   v7 — (v5.8.0) added the property_scores + score_log tables (score change log).
     #        Created via IF NOT EXISTS, so no data step: the first sweep after upgrade
     #        records a baseline score per property without logging any change.
-    SCHEMA_VERSION = 7
+    #   v8 — (v5.11.0) clear the expense ratio frozen on every property record, so the
+    #        ratio is resolved from the `expense_ratios` config document on each analysis,
+    #        and flag a one-time re-analysis (see reanalysis_pending).
+    SCHEMA_VERSION = 8
     _MIGRATIONS = {   # {target_version: callable(conn)} — tables auto-create; seeding is lazy
         4: _migrate_v4_fix_city_distance_keys,
-        5: _migrate_v5_fix_st_marys_rent_keys,
+        5: _migrate_v5_fix_rent_city_keys,
         6: _migrate_v6_backfill_config_keys,
+        8: _migrate_v8_clear_stored_expense_ratios,
     }
 
     def _connect(self) -> sqlite3.Connection:
@@ -559,15 +604,87 @@ class DataStore:
             os.makedirs(parent, exist_ok=True)
         conn = sqlite3.connect(self._properties_path)
         conn.row_factory = sqlite3.Row
-        conn.executescript(self._SCHEMA)
-        self._apply_migrations(conn)
+        try:
+            conn.executescript(self._SCHEMA)
+            self._apply_migrations(conn)
+        except BaseException:
+            conn.close()       # never hold the file open after a refused / failed upgrade
+            raise
         return conn
 
+    class MigrationBackupError(RuntimeError):
+        """The pre-upgrade safety copy could not be written; nothing was migrated."""
+
+    @staticmethod
+    def _has_user_data(conn) -> bool:
+        """True when the database holds anything worth protecting. A brand-new file
+        (tables just created, nothing seeded yet) has nothing to back up."""
+        for table in ("properties", "config", "commercial_rents", "residential_rents"):
+            if conn.execute(f"SELECT 1 FROM {table} LIMIT 1").fetchone():   # trusted literals
+                return True
+        return False
+
+    def _backup_before_migration(self, conn, version: int) -> None:
+        """Write a complete copy of the database beside it BEFORE any migration step
+        runs, so an upgrade can always be undone by putting the copy back.
+
+        Migrations rewrite user data in place (v8 clears a field on every property
+        record) and the database is the only copy of that data, so an upgrade must
+        never be the first thing to touch it. The copy is taken with SQLite's online
+        backup API — consistent even with a journal present — and named after the
+        schema version it preserves:
+
+            properties.backup-schema-v7-20261208-153012.db
+
+        If the copy cannot be written the upgrade is REFUSED (MigrationBackupError)
+        and the database is left exactly as it was: starting without the upgrade is
+        recoverable, a migration without a backup is not. Backups are never deleted
+        automatically — there is one per schema upgrade, and removing them is the
+        owner's call."""
+        if not self._has_user_data(conn):
+            return
+        folder = os.path.dirname(os.path.abspath(self._properties_path))
+        stem, ext = os.path.splitext(os.path.basename(self._properties_path))
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+        base = f"{stem}.backup-schema-v{int(version)}-{stamp}"
+        target, n = os.path.join(folder, base + (ext or ".db")), 1
+        while os.path.exists(target):          # never overwrite an earlier backup
+            n += 1
+            target = os.path.join(folder, f"{base}-{n}{ext or '.db'}")
+        try:
+            dest = sqlite3.connect(target)
+            try:
+                conn.backup(dest)
+            finally:
+                dest.close()
+            check = sqlite3.connect(target)
+            try:
+                ok = check.execute("PRAGMA integrity_check").fetchone()[0] == "ok"
+                same = (check.execute("SELECT COUNT(*) FROM properties").fetchone()[0]
+                        == conn.execute("SELECT COUNT(*) FROM properties").fetchone()[0])
+            finally:
+                check.close()
+            if not (ok and same):
+                raise sqlite3.DatabaseError("the copy did not verify against the original")
+        except (sqlite3.Error, OSError) as exc:
+            try:
+                if os.path.exists(target):
+                    os.remove(target)          # never leave a half-written "backup"
+            except OSError:
+                pass
+            raise self.MigrationBackupError(
+                f"Could not back up {self._properties_path} before upgrading it from schema "
+                f"v{version} to v{self.SCHEMA_VERSION} ({exc}). No data was changed. "
+                f"Free up space or fix the folder's permissions and start again.") from exc
+        self.migration_backup = target
+
     def _apply_migrations(self, conn) -> None:
-        """Run any pending forward migrations and stamp the schema version."""
+        """Back the database up, then run any pending forward migrations and stamp the
+        schema version."""
         version = conn.execute("PRAGMA user_version").fetchone()[0]
         if version >= self.SCHEMA_VERSION:
             return
+        self._backup_before_migration(conn, version)
         for target in range(version + 1, self.SCHEMA_VERSION + 1):
             step = self._MIGRATIONS.get(target)
             if step is not None:
@@ -725,6 +842,26 @@ class DataStore:
             )
             conn.commit()
             return True
+        finally:
+            conn.close()
+
+    def reanalysis_pending(self):
+        """The reason a full re-analysis is owed after a migration changed how stored
+        records are analysed, or None. The front-ends run the re-analysis once on
+        start-up and then call clear_reanalysis_pending()."""
+        conn = self._connect()
+        try:
+            row = conn.execute("SELECT value FROM meta WHERE key = ?",
+                               (REANALYSIS_PENDING_KEY,)).fetchone()
+        finally:
+            conn.close()
+        return row[0] if row else None
+
+    def clear_reanalysis_pending(self) -> None:
+        conn = self._connect()
+        try:
+            conn.execute("DELETE FROM meta WHERE key = ?", (REANALYSIS_PENDING_KEY,))
+            conn.commit()
         finally:
             conn.close()
 

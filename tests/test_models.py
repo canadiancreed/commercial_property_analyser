@@ -52,8 +52,10 @@ class TestPropertyInput:
     def test_defaults(self):
         p = self._make()
         assert p.status == "active"
-        # no property_type → __post_init__ falls back to 0.40
-        assert p.expense_ratio == pytest.approx(0.40)
+        # no override → the field stays blank; the applied ratio is the configured
+        # 'untyped' one (no property_type)
+        assert p.expense_ratio is None
+        assert p.expense_ratio_applied == pytest.approx(0.40)
         assert p.lease_type == "Normal"
         assert p.construction_cost == 0.0
         assert p.hotel_rooms == 0
@@ -101,68 +103,59 @@ class TestExpenseRatioDefaults:
         base.update(kwargs)
         return PropertyInput(**base)
 
-    # ── per-type defaults come from constants ─────────────────────────────────
+    # ── per-type ratios come from the `expense_ratios` config document ───────
+    # (v5.11.0) `expense_ratio` is the per-listing override only and stays None;
+    # `expense_ratio_applied` is the ratio the listing is analysed at.
+
+    @staticmethod
+    def _cfg():
+        from analysis.expense_ratio_config import load_expense_ratio_config
+        return load_expense_ratio_config()
+
+    def test_no_override_leaves_field_blank(self):
+        """The model must NOT write a default into the override field — that is what
+        froze the ratio on the record before v5.11.0."""
+        p = self._prop(property_type="Hotel")
+        assert p.expense_ratio is None
+        assert p.expense_ratio_source == "type default"
 
     def test_hotel_defaults_above_60pct(self):
         """Hotel must default to ≥ 0.60 (STR/CoStar 2023: full-service ~63%)."""
-        assert self._prop(property_type="Hotel").expense_ratio >= 0.60
+        assert self._prop(property_type="Hotel").expense_ratio_applied >= 0.60
 
-    def test_office_default(self):
-        from models.constants import EXPENSE_RATIO_DEFAULTS
-        assert self._prop(property_type="Office").expense_ratio == pytest.approx(
-            EXPENSE_RATIO_DEFAULTS["office"]
-        )
+    @pytest.mark.parametrize("ptype", ["Office", "Retail", "Industrial", "Retail-Office",
+                                       "Multi-Family", "Residential", "Hotel"])
+    def test_type_ratio_comes_from_config(self, ptype):
+        assert self._prop(property_type=ptype).expense_ratio_applied == pytest.approx(
+            self._cfg()["by_type"][ptype.lower()])
 
-    def test_retail_default(self):
-        from models.constants import EXPENSE_RATIO_DEFAULTS
-        assert self._prop(property_type="Retail").expense_ratio == pytest.approx(
-            EXPENSE_RATIO_DEFAULTS["retail"]
-        )
+    def test_mixed_use_has_no_building_wide_ratio(self):
+        """Mixed-Use is computed per component (MixedUseComponents), so it has no entry
+        of its own; the model-level figure is only the 'untyped' placeholder."""
+        assert "mixed-use" not in self._cfg()["by_type"]
+        assert self._prop(property_type="Mixed-Use").expense_ratio_applied == pytest.approx(
+            self._cfg()["untyped"])
 
-    def test_industrial_default(self):
-        from models.constants import EXPENSE_RATIO_DEFAULTS
-        assert self._prop(property_type="Industrial").expense_ratio == pytest.approx(
-            EXPENSE_RATIO_DEFAULTS["industrial"]
-        )
+    def test_unknown_type_falls_back_to_untyped(self):
+        """An unrecognised property type uses the configured 'untyped' ratio."""
+        p = self._prop(property_type="Warehouse")
+        assert p.expense_ratio_applied == pytest.approx(self._cfg()["untyped"])
+        assert p.expense_ratio_source == "no type set"
 
-    def test_multifamily_default(self):
-        from models.constants import EXPENSE_RATIO_DEFAULTS
-        assert self._prop(property_type="Multi-Family").expense_ratio == pytest.approx(
-            EXPENSE_RATIO_DEFAULTS["multi-family"]
-        )
-
-    def test_residential_default(self):
-        from models.constants import EXPENSE_RATIO_DEFAULTS
-        assert self._prop(property_type="Residential").expense_ratio == pytest.approx(
-            EXPENSE_RATIO_DEFAULTS["residential"]
-        )
-
-    def test_mixed_use_default(self):
-        from models.constants import EXPENSE_RATIO_DEFAULTS
-        assert self._prop(property_type="Mixed-Use").expense_ratio == pytest.approx(
-            EXPENSE_RATIO_DEFAULTS["mixed-use"]
-        )
-
-    def test_unknown_type_falls_back_to_040(self):
-        """An unrecognised property type must fall back to 0.40."""
-        assert self._prop(property_type="Warehouse").expense_ratio == pytest.approx(0.40)
-
-    def test_no_property_type_falls_back_to_040(self):
-        """No property_type at all must fall back to 0.40."""
-        assert self._prop().expense_ratio == pytest.approx(0.40)
+    def test_no_property_type_falls_back_to_untyped(self):
+        assert self._prop().expense_ratio_applied == pytest.approx(self._cfg()["untyped"])
 
     # ── NNN lease overrides property type ────────────────────────────────────
 
     def test_nnn_lease_overrides_hotel_default(self):
         """NNN lease must win over property-type default, even for hotels."""
-        from models.constants import EXPENSE_RATIO_DEFAULTS
         prop = self._prop(property_type="Hotel", lease_type="NNN")
-        assert prop.expense_ratio == pytest.approx(EXPENSE_RATIO_DEFAULTS["nnn"])
+        assert prop.expense_ratio_applied == pytest.approx(self._cfg()["nnn"])
+        assert prop.expense_ratio_source == "NNN lease"
 
     def test_nnn_lease_overrides_office_default(self):
-        from models.constants import EXPENSE_RATIO_DEFAULTS
         prop = self._prop(property_type="Office", lease_type="NNN")
-        assert prop.expense_ratio == pytest.approx(EXPENSE_RATIO_DEFAULTS["nnn"])
+        assert prop.expense_ratio_applied == pytest.approx(self._cfg()["nnn"])
 
     # ── explicit value is never overridden ────────────────────────────────────
 
@@ -170,15 +163,18 @@ class TestExpenseRatioDefaults:
         """An explicitly supplied expense_ratio must never be replaced by a type default."""
         prop = self._prop(property_type="Hotel", expense_ratio=0.55)
         assert prop.expense_ratio == pytest.approx(0.55)
+        assert prop.expense_ratio_applied == pytest.approx(0.55)
+        assert prop.expense_ratio_source == "override"
 
     def test_explicit_value_not_overridden_for_nnn(self):
         prop = self._prop(lease_type="NNN", expense_ratio=0.12)
-        assert prop.expense_ratio == pytest.approx(0.12)
+        assert prop.expense_ratio_applied == pytest.approx(0.12)
 
     def test_explicit_zero_not_overridden(self):
         """expense_ratio=0.0 is a valid explicit value and must not be replaced."""
         prop = self._prop(expense_ratio=0.0)
-        assert prop.expense_ratio == pytest.approx(0.0)
+        assert prop.expense_ratio_applied == pytest.approx(0.0)
+        assert prop.expense_ratio_source == "override"
 
 
 class TestReportRow:

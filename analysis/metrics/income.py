@@ -1,7 +1,7 @@
 from typing import Optional
 from models.report_row import ReportRow
 from analysis.metrics.grader import Grader
-from models.constants import EXPENSE_RATIO_RANGES
+from analysis import expense_ratio_config
 from analysis.underwriting_config import load_underwriting_config
 
 
@@ -36,7 +36,7 @@ class IncomeMetrics:
         else:
             self.vacancy_rate = vacancy_rate if vacancy_rate is not None else (prop.vacancy_rate or 0.0)
             self.egi          = annual_rent * (1 - self.vacancy_rate)  # Effective Gross Income
-            self.est_expenses = self.egi * prop.expense_ratio
+            self.est_expenses = self.egi * prop.expense_ratio_applied
             self.est_noi      = self.egi - self.est_expenses
         self._cost_basis    = prop.asking_price + (prop.construction_cost or 0)
         self.cap_rate       = (self.est_noi / self._cost_basis) * 100
@@ -46,11 +46,17 @@ class IncomeMetrics:
         self._cap_rate_risk_threshold = load_underwriting_config()["cap_rate_risk_threshold_pct"]
         self.cap_rate_flagged = self.cap_rate > self._cap_rate_risk_threshold
 
+    def _expense_value(self) -> str:
+        """The applied ratio; a per-listing override is labelled so it is never
+        mistaken for the Settings ratio of the type."""
+        p = self._prop
+        base = f"{round(p.expense_ratio_applied * 100, 2)}%"
+        return f"{base} (override)" if p.expense_ratio is not None else base
+
     def _expense_grade(self) -> str:
         p     = self._prop
-        ratio = p.expense_ratio
-        key   = "nnn" if p.lease_type.upper() == "NNN" else (p.property_type or "").strip().lower()
-        bounds = EXPENSE_RATIO_RANGES.get(key)
+        ratio = p.expense_ratio_applied
+        bounds = expense_ratio_config.range_for(p.property_type, p.lease_type)
         if bounds is None:
             return "INFO"
         lo, hi = bounds
@@ -94,7 +100,7 @@ class IncomeMetrics:
             (ReportRow("Expense Ratio",
                        f"{self._rollup.blended_expense_ratio * 100:.2f}% (blended)", "INFO")
              if self._rollup is not None else
-             ReportRow("Expense Ratio", f"{p.expense_ratio * 100}%", self._expense_grade())),
+             ReportRow("Expense Ratio", self._expense_value(), self._expense_grade())),
             ReportRow("NOI",              f"${self.est_noi:,.2f}",
                       Grader.grade(self.entry_cap, 0.07, 0.05)),
             ReportRow("Cap Rate",         f"{self.cap_rate:.2f}%",

@@ -19,13 +19,13 @@ from datetime import datetime
 
 from analysis.mortgage import MortgageCalculator
 from analysis.vacancy_resolver import attribution_string
+from analysis import expense_ratio_config
 
 # Occupancy scenarios, best case first.
 OCCUPANCY_LEVELS = [1.00, 0.85, 0.75, 0.60]
 
 # Fallbacks mirror the analyzer's defaults so a sparsely-filled record still
 # produces a usable stress test rather than dropping out.
-_DEF_EXPENSE_RATIO = 0.40
 _DEF_DOWN_PCT      = 0.20
 _DEF_RATE          = 0.065
 _DEF_TERM          = 25
@@ -39,7 +39,11 @@ def vacancy_grid(row: dict):
     if not rent or not asking:
         return None
 
-    expr = row.get("expense_ratio") or _DEF_EXPENSE_RATIO
+    # Report rows carry the applied ratio; a sparse row falls back to the Settings
+    # ratio for its type / lease (never a number written here).
+    expr = row.get("expense_ratio")
+    if not isinstance(expr, (int, float)) or isinstance(expr, bool):
+        expr = expense_ratio_config.default_for(row.get("type"), row.get("lease_type"))
     calc = MortgageCalculator(
         asking_price=asking,
         down_payment_pct=row.get("down_pct") or _DEF_DOWN_PCT,

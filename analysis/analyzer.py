@@ -1,7 +1,6 @@
 from datetime import date
 import history_logic
 from models.property_input import PropertyInput
-from models.constants import EXPENSE_RATIO_DEFAULTS
 from analysis.mortgage import MortgageCalculator, DaysOnMarketCalculator
 from analysis.rent_resolver import RentResolver
 from analysis.metrics.pricing import PricingMetrics
@@ -14,6 +13,7 @@ from analysis.metrics.property_types import HotelMetrics, IndustrialMetrics
 from analysis.industrial_config import industrial_confidence
 from analysis.underwriting_config import load_underwriting_config
 from analysis.screener_config import load_screener_config
+from analysis import expense_ratio_config
 from analysis.financing_config import resolve_financing, mixed_use_commercial_gfa_share
 from analysis.deal_financing import DealFinancing
 from analysis.metrics.financing_robustness import FinancingRobustness
@@ -57,7 +57,11 @@ def build_partial_record(prop: PropertyInput, existing: dict = None) -> dict:
         "interest_rate":    prop.interest_rate,
         "term_years":       prop.term_years,
         "hold_years":       prop.hold_years,
+        # Per-listing override only (None = follows Settings). Nothing was analysed,
+        # so there is no applied ratio to record yet.
         "expense_ratio":    prop.expense_ratio,
+        "expense_ratio_applied": None,
+        "expense_ratio_source":  None,
         "lease_type":       prop.lease_type,
         "commercial_lease_expiry": prop.commercial_lease_expiry,
         "construction_cost": prop.construction_cost or 0,
@@ -231,8 +235,8 @@ class CommercialPropertyAnalyzer:
                     comm_vacancy=_sc["component_vacancy"]["commercial"],
                     res_vacancy=res_vac.rate,
                     comm_gross_ratio=_sc["mixed_use_commercial_gross_expense_ratio"],
-                    comm_nnn_ratio=EXPENSE_RATIO_DEFAULTS["nnn"],
-                    res_ratio=EXPENSE_RATIO_DEFAULTS["residential"],
+                    comm_nnn_ratio=expense_ratio_config.nnn_ratio(),
+                    res_ratio=expense_ratio_config.residential_component_ratio(),
                     majority_threshold=_sc["commercial_majority_threshold"],
                     commercial_lease_expiry=prop.commercial_lease_expiry,
                 )
@@ -270,7 +274,7 @@ class CommercialPropertyAnalyzer:
             _underwriting = load_underwriting_config()
             _screener     = load_screener_config()
             self.debt     = DebtMetrics(
-                self.income.est_noi, prop.expense_ratio,
+                self.income.est_noi, prop.expense_ratio_applied,
                 self.mortgage.annual_mortgage, annual_rent,
                 loan_amount=self.mortgage.loan_amount,
                 interest_rate=prop.interest_rate,
@@ -336,7 +340,7 @@ class CommercialPropertyAnalyzer:
                     self.income.est_noi, self.select_mortgage.annual_mortgage,
                     self.select_mortgage.down_payment, prop.construction_cost or 0)
                 self.select_debt = DebtMetrics(
-                    self.income.est_noi, prop.expense_ratio,
+                    self.income.est_noi, prop.expense_ratio_applied,
                     self.select_mortgage.annual_mortgage, annual_rent,
                     loan_amount=self.select_mortgage.loan_amount,
                     interest_rate=sel["interest_rate"], term_years=sel["term_years"],
@@ -411,6 +415,15 @@ class CommercialPropertyAnalyzer:
             _old.get("status_history"), _old.get("status"), p.status, now)
         _results = [row.to_dict() for row in self.report() if row.grade != ""]
         _select_results, _select_robustness = self._select_record(_results)
+        _mixed = getattr(self, "mixed_use", None)
+        if _mixed is not None:
+            # Mixed-use has no single ratio: report the blend of its components.
+            _er_applied, _er_source = _mixed.blended_expense_ratio, "mixed-use components (blended)"
+        elif (p.property_type or "").strip().lower() in ("mixed-use", "mixed_use"):
+            # Mixed-use with no rent to split: no ratio was applied to anything.
+            _er_applied, _er_source = None, None
+        else:
+            _er_applied, _er_source = p.expense_ratio_applied, p.expense_ratio_source
         return {
             "address":          p.address,
             "mls_number":       p.mls_number,
@@ -432,7 +445,13 @@ class CommercialPropertyAnalyzer:
             "interest_rate":    p.interest_rate,
             "term_years":       p.term_years,
             "hold_years":       p.hold_years,
+            # v5.11.0: `expense_ratio` is the per-listing OVERRIDE only (None = follows
+            # Settings) — the resolved ratio is never written back as an input, so a
+            # re-analysis always re-reads Settings. What this analysis actually used is
+            # recorded separately for the reports.
             "expense_ratio":    p.expense_ratio,
+            "expense_ratio_applied": _er_applied,
+            "expense_ratio_source":  _er_source,
             "lease_type":       p.lease_type,
             "commercial_lease_expiry": p.commercial_lease_expiry,
             "construction_cost": p.construction_cost or 0,
