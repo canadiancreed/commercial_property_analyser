@@ -6,6 +6,39 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [5.11.1] — 2026-12-10
+
+_Four fixes that were written earlier and never merged, brought onto the current code._
+
+### Fixed
+
+- **Rate edits were silently dropped when a cell was still mid-edit at Save.** The Rates
+  editor read the grid without first closing the active cell editor, so typing a rate and
+  clicking **Save changes** with the cursor still in the cell saved nothing ("certain
+  cities didn't save"). `save_changes` now calls `stopEditing` first. (Written 2026-11-10.)
+- **A second scraper run no longer wrecks the first one's session.** A persistent Firefox
+  profile cannot be opened twice; the launcher used to respond to that by killing
+  processes and renaming the profile aside, discarding the realtor.ca session. It now
+  detects an already-running instance up front and raises `FirefoxProfileInUseError`
+  naming the process, touching nothing. When nothing holds the profile it launches as-is,
+  then clears stale lock files and retries, and only as a last resort (and only when
+  `allow_profile_reset`) renames the profile aside. The auto-kill escalation and the
+  revision-marker quarantine are gone from the default path. This supersedes the
+  recovery routine described under 3.7. (Written 2026-07-30.)
+
+### Added
+
+- **Confirmation before "Re-analyze all."** The Portfolio tab's button opens a confirm
+  dialog ("Re-analyze all N properties?") first, since the pass replaces every stored
+  result. Cancel leaves everything untouched. (Written 2026-11-12.)
+- **Price-lookup diagnostics.** Every scraper lookup records why it ended as found / not
+  found / blocked / no price. A "not found" distinguishes a search-recall miss from an
+  address-match rejection and lists the rejected listing slugs. The terminal price-check
+  batch writes them to `~/.commercial_property_analyser/scraper_diagnostics.log` and
+  prints the path. `FetchResult` gains a `reason`. (Written mid-2026.)
+
+---
+
 ## [5.11.0] — 2026-12-08
 
 _Expense ratios are dynamic: read from Settings on every analysis, never stored per listing, never hardcoded._

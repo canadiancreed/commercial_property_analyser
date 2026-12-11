@@ -433,7 +433,7 @@ def portfolio_tab():
     }).classes("h-[62vh]")
     _ui["grid"] = grid
 
-    async def on_reanalyze_all():
+    async def _do_reanalyze_all():
         note = ui.notification("Re-analyzing all properties…", spinner=True, timeout=None)
         try:
             res = await asyncio.to_thread(reanalyze_properties, store, resolver,
@@ -448,6 +448,28 @@ def portfolio_tab():
         )
         if res.get("issues"):
             _show_reanalyze_issues(res["issues"])
+
+    def on_reanalyze_all():
+        # Confirm first — re-analyzing overwrites every stored result and can take a while.
+        n = len(store.load_properties())
+        with ui.dialog() as d, ui.card().classes("p-4 gap-2 w-[480px] max-w-full"):
+            with ui.row().classes("items-center gap-2"):
+                ui.icon("refresh").classes("text-blue-600")
+                ui.label("Re-analyze all properties?").classes("font-semibold text-slate-800")
+            ui.label(f"Re-runs the full analysis for all {n} propert"
+                     f"{'y' if n == 1 else 'ies'} using the current rates, financing and "
+                     "scoring settings, replacing every stored result. This can take a "
+                     "little while.").classes("text-sm text-slate-600")
+
+            async def _go():
+                d.close()
+                await _do_reanalyze_all()
+
+            with ui.row().classes("w-full justify-end gap-2 mt-1"):
+                ui.button("Cancel", on_click=d.close).props("flat")
+                ui.button("Re-analyze all", icon="refresh",
+                          on_click=_go).props("unelevated")
+        d.open()
 
     with ui.row().classes("w-full items-center mt-2"):
         ui.label("Tip: click any row to open that property's investment report "
@@ -1270,6 +1292,11 @@ def _rates_grid_editor(kind):
     _ui.setdefault("rates_reloads", []).append(_reload)
 
     async def save_changes():
+        # Commit any cell still mid-edit before reading the grid. Clicking "Save
+        # changes" while a cell editor is still open leaves that pending value
+        # uncommitted, so get_client_data() returns the old cell — the edit silently
+        # vanished (certain cities "didn't save"). stopEditing flushes it first.
+        await grid.run_grid_method("stopEditing")
         rows = await grid.get_client_data()
         changed = form_logic.changed_rate_rows(state["snap"], rows, col_keys)
         if not changed:

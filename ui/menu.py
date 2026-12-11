@@ -25,7 +25,7 @@ from reporting.price_drop_report import PriceDropReportGenerator
 from reporting.benchmark_report import BenchmarkReportGenerator
 from reporting.regulation_report import RegulationReportGenerator
 from analysis.rule_impact import portfolio_scoring, property_impacts
-from scraping.realtor_scraper import RealtorScraper, OUTCOME_FOUND
+from scraping.realtor_scraper import RealtorScraper, OUTCOME_FOUND, enable_diagnostics_log
 from scraping.price_comparator import compare
 from scoring.scorer import PropertyScorer
 from scoring.city_ranker import CityRanker
@@ -892,6 +892,10 @@ class PropertyMenu(RateEditorMixin, ConfigEditorMixin, CsvHandlerMixin):
 
             try:
                 with RealtorScraper() as scraper:
+                    # Record why each lookup lands on its outcome (esp. why a
+                    # property comes back "not found") to a review-after log file.
+                    diag_path = enable_diagnostics_log()
+                    print(f"\n  Per-lookup diagnostics → {diag_path}")
                     # Warm-up: let the user clear any Akamai/CAPTCHA challenge by
                     # hand once; the persistent profile carries it for the batch.
                     print("\n  Opening the search engine in the browser window...")
