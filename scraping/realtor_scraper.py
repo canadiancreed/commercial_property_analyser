@@ -20,6 +20,7 @@ When realtor.ca (or the search engine) changes its markup, the selectors below a
 place to fix.
 """
 
+import logging
 import os
 import random
 import re
@@ -32,6 +33,8 @@ from urllib.parse import quote_plus
 from core.address import _display_address, _parse_address_sort
 from models.constants import CANADIAN_PROVINCES, PROVINCE_NAME_TO_CODE
 from scraping.firefox_launcher import launch_persistent_firefox
+
+logger = logging.getLogger(__name__)
 
 _PROVINCE_TOKENS = {p.lower() for p in CANADIAN_PROVINCES}
 
@@ -151,6 +154,73 @@ class FetchResult:
     price:       Optional[float] = None
     outcome:     str             = OUTCOME_BLOCKED
     listing_url: str             = ""
+    reason:      str             = ""   # diagnostic: why this outcome (esp. not_found/blocked)
+
+
+# ── Diagnostics ────────────────────────────────────────────────────────────
+# Every lookup logs why it landed on its outcome, so a "not found" can be told
+# apart between a search-recall miss (no realtor.ca links surfaced) and an
+# address-match rejection (listings surfaced but the strict matcher rejected
+# them — e.g. a slug that names the amalgamated municipality, not the stored
+# community). No logging is configured app-wide, so ``enable_diagnostics_log``
+# attaches a file handler on demand; the menu batch turns it on and prints the
+# path.
+
+def enable_diagnostics_log(path: str = None) -> str:
+    """Attach a file handler so per-lookup diagnostics are recorded for review.
+
+    Idempotent for a given path (safe to call once per batch). Returns the log
+    file path. Diagnostics go only to this file — they don't spam the console's
+    progress dots.
+    """
+    if path is None:
+        base = os.path.join(os.path.expanduser("~"), ".commercial_property_analyser")
+        os.makedirs(base, exist_ok=True)
+        path = os.path.join(base, "scraper_diagnostics.log")
+    logger.setLevel(logging.INFO)
+    for handler in logger.handlers:
+        if getattr(handler, "_diag_path", None) == path:
+            return path
+    fh = logging.FileHandler(path, encoding="utf-8")
+    fh.setLevel(logging.INFO)
+    fh.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    fh._diag_path = path
+    logger.addHandler(fh)
+    logger.propagate = False       # keep lookup logs out of the console
+    return path
+
+
+def _addr_label(address: str, city: str = "", province: str = "") -> str:
+    """Compact one-line label identifying a lookup in the diagnostics log."""
+    return " | ".join(part for part in
+                      ((address or "").strip(), (city or "").strip(),
+                       (province or "").strip()) if part)
+
+
+def _diagnose_no_candidates(raw_links, address: str, city: str = "") -> str:
+    """Explain why ``listing_candidates`` returned nothing for this search.
+
+    Distinguishes a search-recall miss from an address-match rejection, and for a
+    rejection lists the actual realtor.ca slugs that were rejected — which is what
+    reveals patterns like the community/municipality slug mismatch.
+    """
+    realtor  = [h for h in (raw_links or []) if "realtor.ca" in h]
+    listings = [h for h in realtor if "/real-estate/" in h]
+    if not realtor:
+        return "search returned no realtor.ca links (recall miss or search-engine block)"
+    if not listings:
+        return ("search returned %d realtor.ca link(s) but none were listing pages "
+                "(/real-estate/) — only category/home pages" % len(realtor))
+    slugs, seen = [], set()
+    for href in listings:
+        slug = _listing_slug(href)
+        if slug and slug not in seen:
+            seen.add(slug)
+            slugs.append(slug)
+    return ("%d listing link(s) found but none matched street=%r city=%r; "
+            "rejected slugs: %s"
+            % (len(listings), (address or "").split(",")[0].strip(), city,
+               "; ".join(slugs[:6]) + (" …" if len(slugs) > 6 else "")))
 
 
 # Square footage used when a listing does not post a floor/building area.
@@ -682,14 +752,20 @@ class RealtorScraper:
             self._dismiss_consent()
             time.sleep(random.uniform(1.0, 2.0))
 
+            label = _addr_label(address, city, province)
             body = (page.content() or "").lower()
             if any(m in body for m in SEARCH_BLOCK_MARKERS):
-                return FetchResult(outcome=OUTCOME_BLOCKED)
+                logger.info("BLOCKED    %s | search engine returned a robot check", label)
+                return FetchResult(outcome=OUTCOME_BLOCKED,
+                                   reason="search engine returned a robot check")
 
-            candidates = listing_candidates(page.evaluate(REALTOR_LINKS_JS) or [], address, city)
+            raw_links  = page.evaluate(REALTOR_LINKS_JS) or []
+            candidates = listing_candidates(raw_links, address, city)
             if not candidates:
-                # No realtor.ca listing surfaced → not currently listed.
-                return FetchResult(outcome=OUTCOME_NOT_FOUND)
+                # No realtor.ca listing matched → recall miss or match rejection.
+                reason = _diagnose_no_candidates(raw_links, address, city)
+                logger.info("NOT_FOUND  %s | %s", label, reason)
+                return FetchResult(outcome=OUTCOME_NOT_FOUND, reason=reason)
 
             # 2) Try the candidate listings in turn. Relistings leave stale IDs
             #    that 404, so fall through to the next until one yields a price.
@@ -700,13 +776,16 @@ class RealtorScraper:
                 time.sleep(random.uniform(1.5, 2.5))
                 self._dismiss_overlays()
                 if self._is_blocked():
-                    return FetchResult(outcome=OUTCOME_BLOCKED, listing_url=listing)
+                    logger.info("BLOCKED    %s | listing page hit an anti-bot challenge", label)
+                    return FetchResult(outcome=OUTCOME_BLOCKED, listing_url=listing,
+                                       reason="listing page hit an anti-bot challenge")
                 if resp is not None and resp.status >= 400:
                     continue                      # stale relisting → next candidate
 
                 saw_live = True
                 price = self._read_price()
                 if price is not None:
+                    logger.info("FOUND      %s | $%s via %s", label, int(price), listing)
                     return FetchResult(price=price, outcome=OUTCOME_FOUND, listing_url=listing)
                 body = (page.content() or "").lower()
                 if any(m in body for m in NOT_FOUND_MARKERS):
@@ -714,13 +793,19 @@ class RealtorScraper:
 
             # Live listing page(s) loaded but no price parsed → unexpected layout
             # (flag for a selector fix); if every candidate 404'd → not listed.
+            reason = ("matched listing(s) loaded but no price element matched the "
+                      "selectors (possible layout change)" if saw_live else
+                      "matched listing(s) all 404'd (stale relistings / delisted)")
+            logger.info("%s  %s | %s", "NO_PRICE " if saw_live else "NOT_FOUND", label, reason)
             return FetchResult(
                 outcome=OUTCOME_BLOCKED if saw_live else OUTCOME_NOT_FOUND,
                 listing_url=candidates[0],
+                reason=reason,
             )
 
-        except Exception:
-            return FetchResult(outcome=OUTCOME_BLOCKED)
+        except Exception as exc:
+            logger.info("ERROR      %s | %s", _addr_label(address, city, province), exc)
+            return FetchResult(outcome=OUTCOME_BLOCKED, reason="exception: %s" % exc)
         finally:
             try:
                 page.close()
