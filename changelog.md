@@ -6,6 +6,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [6.0.2] — 2026-12-11
+
+_Three more fixes to "Add from a realtor.ca URL", from a St. John's listing._
+
+### Fixed
+
+- **"Newfoundland & Labrador" is recognised as a province.** realtor.ca writes it with
+  an ampersand, which the app did not know, so the city was saved inside the address
+  ("161 Casey Street, ST. JOHN'S") and the province name was saved as the city. The
+  ampersand is now read as "and". Every province name is covered by a test.
+- **No name is saved all in capitals or all in lower case.** Street and city words
+  written entirely one way are put in ordinary capitals (`tidy_name`): "ST. JOHN'S" →
+  "St. John's", "161 CASEY Street" → "161 Casey Street", "12 MAIN ST" → "12 Main St",
+  "NIAGARA-ON-THE-LAKE" → "Niagara-on-the-Lake", "MCDONALD" → "McDonald". On a street,
+  compass points (NW, E) and single unit letters stay in capitals. A word already in
+  mixed case is left as written.
+- **The city takes the spelling the portfolio already uses.** realtor.ca writes
+  "St. John's"; the portfolio holds "St Johns". Rents and city data are keyed on the
+  stored spelling, so an import would have started a second city with no rent rates.
+  When stored records for the same province hold a city that differs only in
+  punctuation or capitals, the import adopts the most used stored spelling
+  (`portfolio_city`).
+
+### Not changed
+
+- Records already imported are not rewritten.
+
+---
+
 ## [6.0.1] — 2026-12-11
 
 _Two fixes to "Add from a realtor.ca URL", from the first real imports._

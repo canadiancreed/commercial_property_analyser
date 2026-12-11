@@ -203,25 +203,93 @@ def parse_time_on_realtor(text, today: date = None) -> str:
 
 
 def _province_code(text) -> str:
+    """Two-letter province code from a code or a province name, else ''. realtor.ca
+    writes 'Newfoundland & Labrador'; the '&' is read as 'and'."""
     text = (text or "").strip()
     if text.upper() in CANADIAN_PROVINCES:
         return text.upper()
-    return PROVINCE_NAME_TO_CODE.get(text.lower(), "")
+    name = re.sub(r"\s+", " ", text.lower().replace("&", " and ").replace(".", "")).strip()
+    return PROVINCE_NAME_TO_CODE.get(name, "")
+
+
+# ── Capitalisation of names ──────────────────────────────────────────────────
+# A name is never saved all in capitals or all in lower case. Only a word written
+# entirely one way is changed; a word already in mixed case ("McDonald") is kept.
+
+_COMPASS = {"N", "S", "E", "W", "NE", "NW", "SE", "SW"}
+# Small words that stay lower case inside a name ("Niagara-on-the-Lake",
+# "Rue de l'Église"), but not as its first word ("The Nation").
+_SMALL_WORDS = {"on", "the", "of", "and", "de", "du", "des", "sur", "en", "aux"}
+_ORDINAL_RE = re.compile(r"^(\d+)(st|nd|rd|th|e|er|re)$", re.IGNORECASE)
+
+
+def _cap_piece(piece: str) -> str:
+    """One run of letters between hyphens, slashes or apostrophes, capitalised."""
+    low = piece.lower()
+    if len(low) > 3 and low.startswith("mc"):
+        return "Mc" + low[2:].capitalize()
+    return low.capitalize()
+
+
+def _cap_apostrophes(word: str) -> str:
+    """JOHN'S → John's, O'BRIEN → O'Brien, L'ASSOMPTION → L'Assomption."""
+    parts = re.split(r"(['’])", word)
+    out = [_cap_piece(parts[0])]
+    for i in range(1, len(parts) - 1, 2):
+        before, after = parts[i - 1], parts[i + 1]
+        letters = re.sub(r"[^A-Za-zÀ-ÿ]", "", before)
+        out.append(parts[i])
+        out.append(_cap_piece(after) if len(letters) == 1 and len(after) > 1 else after.lower())
+    return "".join(out)
+
+
+def _cap_word(word: str, first: bool, street: bool) -> str:
+    letters = re.sub(r"[^A-Za-zÀ-ÿ]", "", word)
+    if not letters:
+        return word
+    m = _ORDINAL_RE.match(word)
+    if m:                                             # 2ND → 2nd
+        return m.group(1) + m.group(2).lower()
+    if any(ch.isdigit() for ch in word):              # 12A, B2: unit numbers, left alone
+        return word
+    if not (letters.isupper() or letters.islower()):  # already mixed case
+        return word
+    if street and letters.upper() in _COMPASS and letters == word.strip(".,"):
+        return word.upper()                           # NW, e → E
+    if street and len(letters) == 1:
+        return word.upper()                           # a unit letter
+    bits = re.split(r"([-/])", word)
+    out = []
+    for i, bit in enumerate(bits):
+        if bit in ("-", "/") or not bit:
+            out.append(bit)
+        elif bit.lower().strip(".,") in _SMALL_WORDS and not (first and i == 0):
+            out.append(bit.lower())
+        else:
+            out.append(_cap_apostrophes(bit))
+    return "".join(out)
+
+
+def tidy_name(text, street: bool = False) -> str:
+    """A street or city name with no word left all in capitals or all in lower case:
+    'ST. JOHN'S' → 'St. John's', '161 CASEY Street' → '161 Casey Street',
+    'niagara-on-the-lake' → 'Niagara-on-the-Lake'. On a street, compass points
+    (NW, E) and single unit letters are kept in capitals."""
+    words = str(text or "").split()
+    return " ".join(_cap_word(w, i == 0, street) for i, w in enumerate(words))
 
 
 def tidy_street(street: str) -> str:
-    """realtor.ca shouts the street type ('138 King STREET West'). Words of three or
-    more letters written all in capitals are put in title case; short ones (NW, SE,
-    unit letters) are left alone."""
-    return " ".join(w.capitalize() if len(w) > 2 and w.isalpha() and w.isupper() else w
-                    for w in str(street or "").split())
+    """The street line in tidy capitals — realtor.ca shouts parts of it
+    ('138 King STREET West', '161 CASEY Street'). See ``tidy_name``."""
+    return tidy_name(street, street=True)
 
 
 def tidy_city(city) -> str:
     """The city without anything in brackets. realtor.ca adds the neighbourhood to
     some cities — 'Kingston (East of Sir John A. Blvd)' — and the app keys rents,
     vacancy and city data on the plain city name."""
-    return re.sub(r"\s{2,}", " ", _BRACKETED_RE.sub("", str(city or ""))).strip(" ,")
+    return tidy_name(re.sub(r"\s{2,}", " ", _BRACKETED_RE.sub("", str(city or ""))).strip(" ,"))
 
 
 def split_address(address, postal_address=None) -> tuple:
@@ -526,6 +594,43 @@ def find_existing(records, listing: ListingData):
         if url and _url_key(record.get("listing_url")) == url:
             return record
     return None
+
+
+def _city_key(city) -> str:
+    """A city name folded for comparison: lower case, hyphens as spaces, other
+    punctuation dropped — 'St. John's' and 'St Johns' agree."""
+    text = re.sub(r"[-‐-―/]", " ", str(city or "").lower())
+    return " ".join(re.sub(r"[^\w\s]", "", text).split())
+
+
+def portfolio_city(city, province, records) -> str:
+    """The city as the portfolio already spells it, or ``city`` unchanged.
+
+    realtor.ca writes 'St. John's' where the portfolio holds 'St Johns'. Rents and
+    city data are keyed on the stored spelling, so an import adopts it: among the
+    stored records for the same province whose city differs only in punctuation
+    or capitals, the most used spelling wins."""
+    key = _city_key(city)
+    if not key:
+        return city
+    prov = _province_code(province)
+    seen = {}
+    for r in records or []:
+        stored = str(r.get("city") or "").strip()
+        if not stored or _city_key(stored) != key:
+            continue
+        if prov and _province_code(r.get("province")) not in ("", prov):
+            continue
+        seen[stored] = seen.get(stored, 0) + 1
+    if not seen:
+        return city
+    return max(seen, key=lambda name: (seen[name], name == city))
+
+
+def adopt_portfolio_city(listing: ListingData, records) -> ListingData:
+    """Set the listing's city to the portfolio's own spelling of it (in place)."""
+    listing.city = portfolio_city(listing.city, listing.province, records)
+    return listing
 
 
 def already_imported_message(record: dict) -> str:
