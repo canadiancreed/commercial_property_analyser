@@ -6,6 +6,72 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [6.0.0] — 2026-12-10
+
+_Every realtor.ca listing page is now read by the realtor_extractor module._
+
+Major version: the app now depends on a separate local package, `realtor_extractor`
+(`pip install -e D:\Code\realtor_dor_ca_page_data_extractor`), for everything it reads
+from a realtor.ca listing page. The Firefox code that opened the page and picked values
+out of it is removed.
+
+### Changed
+
+- **"Add from a realtor.ca URL" is read by the module** (desktop app and terminal). The
+  previous reader did not work. New `scraping/listing_reader.py` is the one adapter
+  between the module's output and the app's fields:
+  - street, city and province (realtor.ca's capitals tidied: "King STREET West" →
+    "King Street West"), price, MLS number, taxes, floor area, storeys, listing date;
+  - **property type and unit mix**, where the listing states them. realtor.ca's own
+    "Property Type" is loose, so a commercial listing that also describes dwelling units
+    is read as Mixed-Use. Unit types the listing does not describe are entered as
+    unknown, priced at the city-average unit rent like any other listing;
+  - when a type was read, the record is **analysed on import** with the same financing
+    resolution the form uses. With no type, or no market rent for the city yet, it is
+    saved incomplete as before;
+  - the record's note says what was read, what the type and unit count were read from,
+    and what to verify. Rents / NOI the listing states are reported there but **not
+    applied** to the analysis.
+- **Price check:** the listing page is read by the module. A record's stored listing
+  link is opened directly; without one, or when that listing is gone, the address is
+  web-searched as before and the matching listings are tried in turn.
+  `scraping/realtor_scraper.py` now holds only that search step.
+- **URL validation** parses the host, so a URL that merely contains "realtor.ca" is
+  rejected (previously accepted).
+- `requirements.txt` adds `beautifulsoup4`; the desktop build requires the module and
+  bundles it.
+
+### Added
+
+- **Records store the listing link** (`listing_url`), carried through re-analysis and
+  edits.
+- **Paste the page source** (desktop dialog): when realtor.ca blocks the automated
+  browser, open the listing in your own browser, press Ctrl+U, copy everything and paste
+  it; the same import runs with no browser.
+- **No duplicate imports.** A listing already in the portfolio — same MLS number, or
+  the same realtor.ca listing number in a stored link — is reported with the address it
+  is stored under, and nothing is added.
+
+### Removed
+
+- `RealtorScraper.fetch_listing` and the realtor.ca page selectors, block markers and
+  body-text parsers in `scraping/realtor_scraper.py`.
+
+### Notes
+
+- The module drives Google Chrome, else Microsoft Edge, else Playwright's Chromium, in a
+  visible window. Firefox is now used only for the terminal price check's address search.
+- Without the module installed the app still starts; the import says how to install it.
+- Checked against a live listing (138 King Street West, Chatham) through the desktop
+  dialog, the terminal option and a built copy of the app: read in about 2 seconds and
+  imported as Mixed-Use, 7 units, $3,800,000. Chatham has no rent rates yet, so that
+  record has no income results until rates are added. The price check was run live on
+  the same listing (search path, stored link, and a dead link falling back to the search).
+- A listing that is gone takes about 30 seconds to give up on in the price check: the
+  module waits that long for a listing to appear (`PRICE_CHECK_CHALLENGE_WAIT_S`).
+
+---
+
 ## [5.12.0] — 2026-12-10
 
 _Construction is financed into the mortgage, and a listing that needs construction is marked down._

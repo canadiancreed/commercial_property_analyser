@@ -42,6 +42,9 @@ def build_partial_record(prop: PropertyInput, existing: dict = None) -> dict:
         "status":           prop.status,
         "listing_date":     prop.listing_date,
         "created_at":       (existing or {}).get("created_at", now),
+        # realtor.ca listing page this record was imported from ("" when entered by
+        # hand). Not an analysis input — carried over so the price check can open it.
+        "listing_url":      (existing or {}).get("listing_url", ""),
         "last_modified":    now,
         "analyzed_on":      None,
         "asking_price":     prop.asking_price,
@@ -429,6 +432,9 @@ class CommercialPropertyAnalyzer:
             "status":           p.status,
             "listing_date":     p.listing_date,
             "created_at":       (existing or {}).get("created_at", now),
+            # realtor.ca listing page this record was imported from ("" when entered by
+            # hand). Not an analysis input — carried over so the price check can open it.
+            "listing_url":      (existing or {}).get("listing_url", ""),
             "last_modified":    now,
             "analyzed_on":      now,
             "asking_price":     p.asking_price,

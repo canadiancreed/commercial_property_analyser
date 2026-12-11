@@ -1,9 +1,10 @@
 """Standalone single-address price check — a safe way to test the scraper.
 
-Hits realtor.ca for ONE address and prints the result. Touches no database,
-no menu, no saved progress, nothing in master — just the scraper. Use it to
-confirm Playwright works and to tune the selectors in realtor_scraper.py before
-trusting the full batch sweep.
+Looks up ONE address and prints the result. Touches no database, no menu, no
+saved progress — just the price check: the address is web-searched
+(realtor_scraper.py) and the listing page is read by the realtor_extractor module
+(listing_reader.py). Use it to confirm both work before trusting the full batch
+sweep.
 
     python -m scraping.check_one "24-26 Main St S" --city Alexandria --province ON
     python -m scraping.check_one "1 Fake Rd" --city Ottawa --province ON --stored 500000
