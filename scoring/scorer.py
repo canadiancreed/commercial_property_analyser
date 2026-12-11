@@ -346,10 +346,40 @@ class PropertyScorer:
         # (market_risk below). `market_signal_multiplier` is still computed above
         # so the Market Risk view can show how much the pre-split model would have
         # docked.
-        if confidence_multiplier is None:
+        #
+        # ── Construction-viability haircut ───────────────────────────────────
+        # A property that needs construction is not a fully viable income business
+        # in its present state — it costs extra just to reach the income a
+        # comparable turnkey building already produces (a higher barrier to entry,
+        # more capital for the same cash flow). The signal is the share of TOTAL
+        # project cost that is construction rather than the income asset itself —
+        # a real, bounded ratio, not an invented threshold — scaled by a
+        # configurable severity and capped (underwriting: construction_penalty_*).
+        # A dollar spent on construction is a dollar not buying income, so at the
+        # default weight of 1.0 the score is discounted by exactly that share.
+        # Construction is financed into the mortgage (loan-to-cost), and the small
+        # equity base that leaves can otherwise flatter a construction-heavy deal's
+        # CoCR/IRR; this haircut is what stops a development project from being
+        # financed into a good-looking income-property score. It is deal economics,
+        # so — unlike the market signals — it belongs on this axis. No construction
+        # => share 0 => no penalty, so turnkey deals are untouched.
+        asking_price_val   = p.get("asking_price") or 0
+        construction_cost  = p.get("construction_cost") or 0
+        total_project_cost = asking_price_val + construction_cost
+        construction_share = ((construction_cost / total_project_cost)
+                              if total_project_cost > 0 and construction_cost > 0 else 0.0)
+        construction_haircut = min(
+            underwriting_cfg["construction_penalty_max_haircut"],
+            underwriting_cfg["construction_penalty_weight"] * construction_share,
+        )
+        construction_multiplier = 1.0 - construction_haircut
+
+        if confidence_multiplier is None and construction_multiplier == 1.0:
             adjusted_score = raw_score
         else:
-            adjusted_score = round(score * confidence_multiplier, 1)
+            adjusted_score = round(
+                score * (confidence_multiplier if confidence_multiplier is not None else 1.0)
+                * construction_multiplier, 1)
 
         # Monthly seller bleed = the per-month carrying cost of the vacant share,
         # recovered from the stored cumulative "Seller Bleed" (which spans the full
@@ -479,6 +509,8 @@ class PropertyScorer:
             "price_drop_band":         drop_band,
             "liquidity_band":          liquidity_band,
             "market_signal_multiplier": round(market_signal_multiplier, 4),
+            "construction_share":         round(construction_share, 4),
+            "construction_multiplier":    round(construction_multiplier, 4),
             "deal_context_read":       deal_context_read,
         }
 

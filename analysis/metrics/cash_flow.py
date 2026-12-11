@@ -5,9 +5,14 @@ from analysis.mortgage import amortization_payment
 
 class CashFlowMetrics:
 
-    def __init__(self, est_noi: float, annual_mortgage: float, down_payment: float,
-                 construction_cost: float = 0.0):
-        self.cash_invested     = down_payment + (construction_cost or 0)
+    def __init__(self, est_noi: float, annual_mortgage: float, down_payment: float):
+        # Cash in the deal is the equity contributed — the down payment. It is
+        # NOT down payment + construction: construction is financed into the
+        # mortgage, so its cost is already carried by a larger annual_mortgage
+        # (debt service) and by the down payment itself (equity is sized on total
+        # project cost upstream). Adding it here would double-count it as an
+        # out-of-pocket outlay and understate CoCR/IRR.
+        self.cash_invested     = down_payment
         self.annual_cash_flow  = est_noi - annual_mortgage
         self.monthly_cash_flow = self.annual_cash_flow / 12
         self.coc_return        = (self.annual_cash_flow / self.cash_invested) * 100 if self.cash_invested else 0

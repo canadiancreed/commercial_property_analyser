@@ -248,12 +248,16 @@ class TestConstructionCostPropagation:
         a = CommercialPropertyAnalyzer(prop, _make_resolver(60_000))
         assert a.pricing._cost_basis == pytest.approx(530_000)
 
-    def test_cash_invested_includes_construction(self):
-        # down_payment = 480k * 0.25 = 120k; cash_invested = 120k + 50k = 170k
+    def test_cash_invested_is_equity_on_total_cost(self):
+        # Construction is financed into the mortgage, so cash invested is the
+        # equity only, sized on total project cost:
+        #   down_payment = (480k + 50k) * 0.25 = 132.5k = cash_invested.
+        # It is NOT down_payment-on-price (120k) + construction (50k) = 170k.
         prop = _make_prop(asking_price=480_000, down_payment_pct=0.25,
                           construction_cost=50_000, annual_rent=60_000)
         a = CommercialPropertyAnalyzer(prop, _make_resolver(60_000))
-        assert a.cashflow.cash_invested == pytest.approx(170_000)
+        assert a.cashflow.cash_invested == pytest.approx(132_500)
+        assert a.cashflow.cash_invested == pytest.approx(a.mortgage.down_payment)
 
     def test_cap_rate_lower_with_construction_cost(self):
         base = _make_prop(asking_price=480_000, construction_cost=0,      annual_rent=60_000)
@@ -263,7 +267,9 @@ class TestConstructionCostPropagation:
         assert a_cost.income.cap_rate < a_base.income.cap_rate
 
     def test_irr_lower_with_construction_cost(self):
-        # More cash out upfront → worse IRR for the same NOI / exit price
+        # Even financed into the mortgage, construction adds cost basis and debt
+        # but no incremental income, so it still drags IRR: more equity upfront
+        # plus higher debt service against the same NOI.
         base = _make_prop(asking_price=480_000, construction_cost=0,      annual_rent=60_000)
         cost = _make_prop(asking_price=480_000, construction_cost=100_000, annual_rent=60_000)
         a_base = CommercialPropertyAnalyzer(base, _make_resolver(60_000))
@@ -275,14 +281,14 @@ class TestConstructionCostPropagation:
         a = CommercialPropertyAnalyzer(prop, _make_resolver(60_000))
         metrics = {r.metric for r in a.mortgage.rows()}
         assert "Construction Cost" in metrics
-        assert "Total Cash In" in metrics
+        assert "Total Project Cost" in metrics
 
     def test_zero_construction_cost_omits_extra_rows(self):
         prop = _make_prop(asking_price=480_000, construction_cost=0, annual_rent=60_000)
         a = CommercialPropertyAnalyzer(prop, _make_resolver(60_000))
         metrics = {r.metric for r in a.mortgage.rows()}
         assert "Construction Cost" not in metrics
-        assert "Total Cash In" not in metrics
+        assert "Total Project Cost" not in metrics
 
     def test_to_record_saves_construction_cost(self):
         prop = _make_prop(asking_price=480_000, construction_cost=75_000, annual_rent=60_000)

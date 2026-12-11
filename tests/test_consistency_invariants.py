@@ -11,11 +11,12 @@ One invariant is written against the code's *actual* definition, which differs
 from the naive textbook form:
 
   * The rendered "Loan to Value" is the ORIGINATION ratio (loan advanced /
-    price), so ``ltv + down_payment_pct == 1`` holds for *every* property,
-    regardless of hold_years. (It was previously fed the amortized-down remaining
-    balance, which reads a misleading 0.00% whenever hold_years >= term_years —
-    i.e. the whole current portfolio, where hold 30 > term 25 pays the loan off
-    before the modeled sale. See test_rendered_ltv_is_origination below.)
+    total project cost, since construction is financed into the mortgage), so
+    ``ltv + down_payment_pct == 1`` holds for *every* property, regardless of
+    hold_years. (It was previously fed the amortized-down remaining balance,
+    which reads a misleading 0.00% whenever hold_years >= term_years — i.e. the
+    whole current portfolio, where hold 30 > term 25 pays the loan off before the
+    modeled sale. See test_rendered_ltv_is_origination below.)
   * Price/sqft uses cost basis (asking + construction) over the *commercial*
     square footage when supplied, so the identity is
     ``pp_sqft * denominator == cost_basis`` — not ``pp_sqft * total_sqft == price``.
@@ -110,9 +111,13 @@ class TestConsistencyInvariants:
         assert a.exit.exit_price * a.exit.exit_cap == pytest.approx(terminal_noi, abs=1.0)
 
     @pytest.mark.parametrize("name,prop,a", list(_analyzers()), ids=lambda x: x if isinstance(x, str) else "")
-    def test_origination_ltv_identity(self, name, prop, a):
-        """loan + down payment == price (origination financing identity)."""
-        loan_share = a.mortgage.loan_amount / prop.asking_price
+    def test_origination_ltc_identity(self, name, prop, a):
+        """loan + down payment == total project cost (origination financing
+        identity). Construction is financed into the mortgage, so the loan and
+        equity are both sized on asking + construction, not the purchase price;
+        with no construction the two coincide."""
+        total_cost = prop.asking_price + (prop.construction_cost or 0)
+        loan_share = a.mortgage.loan_amount / total_cost
         assert loan_share + prop.down_payment_pct == pytest.approx(1.0, abs=1e-9)
 
     @pytest.mark.parametrize("name,prop,a", list(_analyzers()), ids=lambda x: x if isinstance(x, str) else "")
@@ -134,8 +139,9 @@ class TestConsistencyInvariants:
         assert rendered_ltv > 0
 
     @pytest.mark.parametrize("name,prop,a", list(_analyzers()), ids=lambda x: x if isinstance(x, str) else "")
-    def test_down_payment_equals_price_minus_loan(self, name, prop, a):
-        assert a.mortgage.down_payment + a.mortgage.loan_amount == pytest.approx(prop.asking_price, abs=1e-6)
+    def test_down_payment_plus_loan_equals_total_project_cost(self, name, prop, a):
+        total_cost = prop.asking_price + (prop.construction_cost or 0)
+        assert a.mortgage.down_payment + a.mortgage.loan_amount == pytest.approx(total_cost, abs=1e-6)
 
     @pytest.mark.parametrize("name,prop,a", list(_analyzers()), ids=lambda x: x if isinstance(x, str) else "")
     def test_price_per_sqft_times_denominator_equals_cost_basis(self, name, prop, a, ):

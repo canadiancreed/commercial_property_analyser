@@ -53,14 +53,16 @@ class PricingMetrics:
         self.grm            = self._cost_basis / annual_rent if annual_rent and annual_rent > 0 else None
         self.price_drop_pct = ((prop.original_price - prop.asking_price) / prop.original_price) * 100
         self.tax_load       = (prop.property_taxes / prop.asking_price) * 100
-        # Loan-to-Value is the ORIGINATION ratio (loan advanced / price), which
-        # is what "LTV" means in underwriting and what the 70/80 grading below is
-        # calibrated to. It must NOT be fed the amortized-down remaining balance:
-        # when hold_years >= term_years the mortgage is fully paid off, the
-        # remaining balance is a genuine 0, and LTV would read a misleading 0.00%
-        # for the whole portfolio. Origination LTV keeps the ltv + down/price == 1
-        # identity holding for every property.
-        self.ltv_ratio      = (loan_amount / prop.asking_price) * 100
+        # Loan-to-cost ORIGINATION ratio: loan advanced / total project cost
+        # (asking + construction). Construction is financed into the mortgage and
+        # the loan is sized on the whole project, so cost basis — not the purchase
+        # price — is the correct denominator; with no construction the two are
+        # equal and this is the ordinary Loan-to-Value. It must NOT be fed the
+        # amortized-down remaining balance: when hold_years >= term_years the
+        # mortgage is fully paid off, the balance is a genuine 0, and it would
+        # read a misleading 0.00% for the whole portfolio. Using origination keeps
+        # the ltv + down_payment_pct == 1 identity holding for every property.
+        self.ltv_ratio      = (loan_amount / self._cost_basis) * 100
         ptype               = (prop.property_type or "").strip().lower()
         self._grm_good,  self._grm_poor  = self._GRM_THRESHOLDS.get(ptype, self._GRM_DEFAULT)
         if city_rent_per_sqft and city_rent_per_sqft > 0:

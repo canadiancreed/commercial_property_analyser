@@ -521,6 +521,50 @@ variant is a second debt-side pass (`analyzer._select_record`), scored against t
 
 ---
 
+## Construction — financed loan-to-cost, with a viability haircut (Dec 2026, v5.12.0)
+
+**Owner directive (2026-07-18):** construction is never cash-funded; it is part of the
+mortgage, modelled the way development lending works (loan-to-cost).
+
+**Before:** the loan was sized on the asking price only and the whole build was added to
+cash invested (`cash_invested = down_payment + construction`). That levered the building
+at 75–85% and the construction at 0%, which inflated DSCR and cash flow (too little debt)
+and understated CoCR and IRR (phantom equity).
+
+**Now:**
+- `MortgageCalculator`: `total_project_cost = asking + construction`; the down payment is
+  `down_payment_pct × total_project_cost` and the loan is the rest.
+- `CashFlowMetrics`: cash invested is the down payment only. Construction must not be added
+  again — it is already carried by the larger debt service and the larger down payment.
+- "Loan to Value" is loan ÷ total project cost, so `LTV + down_payment_pct = 1` still holds.
+- The CMHC MLI Select pass is sized the same way.
+- The Mortgage section shows "Total Project Cost" in place of "Total Cash In".
+
+**Viability haircut.** Financing the build shrinks the equity base, which flatters CoCR and
+IRR on exactly the deals that are least like an income property. A building that needs
+work to reach normal income is less of a viable business today (more capital for the same
+cash flow, a higher barrier to entry), so the deal-quality score is multiplied by
+
+    1 − min(construction_penalty_max_haircut,
+            construction_penalty_weight × construction / (asking + construction))
+
+The signal is construction's share of total project cost — a bounded ratio taken from the
+listing, not an invented threshold. At the shipped weight of 1.0 the score is discounted
+by exactly that share, capped at 75%. It is deal economics, so it sits on the quality axis
+(the market-signal multiplier stays off it); the covenant cap is still applied last. Both
+settings live in the `underwriting` document. No construction means no haircut.
+
+**Not changed, deliberately:** the exit value still benefits from the finished building
+(a completed building is worth more — the haircut captures present-state non-viability
+instead); the per-type financing panel (LTV / DSCR max loan, price per door) and the
+financing route chosen for a listing are still based on the purchase price.
+
+**Effect on the live data (2026-12-10, old code vs new on a copy of the database):** the
+991 listings with no construction cost are identical. All 61 with one move down; of the
+60 that score, 38 drop a band (13 leave 75+). Example: 59 Main St, Penetanguishene
+($1.3M + $1.5M construction, 54% of the project): DSCR 2.37 → 1.10, CoCR 5.60% → 2.26%,
+score 67.6 → 21.0.
+
 ## Deliberate, non-standard choices
 
 These are judgment calls, **not** industry conventions. They are chosen for

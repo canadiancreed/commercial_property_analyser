@@ -1,4 +1,4 @@
-# Commercial Property Analyser v5.11.1
+# Commercial Property Analyser v5.12.0
 
 A terminal-based tool for evaluating Canadian commercial real estate investments. It calculates key performance metrics (Cap Rate, NOI, DSCR, IRR, Cash-on-Cash, Equity Multiple, and more), scores properties against configurable thresholds, ranks cities by investment opportunity, and generates HTML reports — all from a single interactive menu backed by a local SQLite database.
 
@@ -488,6 +488,8 @@ Coverage is enforced at 90% minimum by `.coveragerc`. The current suite achieves
 | Metric | Description |
 |---|---|
 | **Cap Rate** | NOI ÷ (Asking Price + Construction Cost). Core yield metric — higher is better. |
+| **Construction financing** | Construction is **financed into the mortgage, never paid in cash** (loan-to-cost). The down payment and the loan are both sized on total project cost (asking + construction), so cash invested is the down payment only, debt service carries the build, and "Loan to Value" is loan ÷ total project cost. The Mortgage section shows **Total Project Cost**. With no construction this is the ordinary purchase case. |
+| **Construction-viability haircut** | A listing that needs construction is not a fully viable income business as it stands, so its score is multiplied by `1 − min(construction_penalty_max_haircut, construction_penalty_weight × construction ÷ (asking + construction))` — at the shipped weight of 1.0, discounted by exactly construction's share of the project (cap 75%). Both settings are in the `underwriting` document. No construction, no haircut. |
 | **NOI** | Net Operating Income — Effective Gross Income minus estimated operating expenses. |
 | **DSCR** | Debt Service Coverage Ratio — NOI ÷ Annual Mortgage Payment. Values below 1.0 mean the property cannot service its debt from income alone. |
 | **CoCR** | Cash-on-Cash Return — Annual Cash Flow ÷ Cash Invested. Measures immediate income yield on equity deployed. |

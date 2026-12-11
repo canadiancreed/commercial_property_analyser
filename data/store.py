@@ -140,6 +140,36 @@ def _migrate_v8_clear_stored_expense_ratios(conn) -> None:
                                               f"({cleared} stored value(s) cleared)"))
 
 
+def _migrate_v9_construction_loan_to_cost(conn) -> None:
+    """v5.12.0: construction is financed into the mortgage (loan-to-cost) and a
+    construction-viability haircut is applied to the score.
+
+    Two things an existing database needs:
+      * the two new `underwriting` settings (`construction_penalty_weight`,
+        `construction_penalty_max_haircut`). They are required keys, and seeding never
+        updates an existing document, so the top-level backfill runs again here (the
+        rule recorded at schema v6);
+      * stored results for listings WITH a construction cost were computed with the
+        build paid in cash. Flag the one-time re-analysis so they are recomputed on the
+        next start. Listings without construction are unaffected, so a database that
+        has none is not asked to re-analyse."""
+    _migrate_v6_backfill_config_keys(conn)
+    with_construction = 0
+    for (data,) in conn.execute("SELECT data FROM properties").fetchall():
+        try:
+            record = json.loads(data)
+        except ValueError:
+            continue
+        cost = record.get("construction_cost") if isinstance(record, dict) else None
+        if isinstance(cost, (int, float)) and not isinstance(cost, bool) and cost > 0:
+            with_construction += 1
+    if with_construction:
+        conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                     (REANALYSIS_PENDING_KEY,
+                      f"construction is now financed into the mortgage "
+                      f"({with_construction} listing(s) with a construction cost)"))
+
+
 class DataStore:
     """
     Owns all JSON file loading and saving.
@@ -589,12 +619,16 @@ class DataStore:
     #   v8 — (v5.11.0) clear the expense ratio frozen on every property record, so the
     #        ratio is resolved from the `expense_ratios` config document on each analysis,
     #        and flag a one-time re-analysis (see reanalysis_pending).
-    SCHEMA_VERSION = 8
+    #   v9 — (v5.12.0) construction financed loan-to-cost: backfill the two new
+    #        `underwriting` settings and flag a one-time re-analysis when any listing
+    #        carries a construction cost.
+    SCHEMA_VERSION = 9
     _MIGRATIONS = {   # {target_version: callable(conn)} — tables auto-create; seeding is lazy
         4: _migrate_v4_fix_city_distance_keys,
         5: _migrate_v5_fix_rent_city_keys,
         6: _migrate_v6_backfill_config_keys,
         8: _migrate_v8_clear_stored_expense_ratios,
+        9: _migrate_v9_construction_loan_to_cost,
     }
 
     def _connect(self) -> sqlite3.Connection:
