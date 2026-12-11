@@ -66,6 +66,7 @@ class ListingData:
     total_sq_ft:      float           = DEFAULT_SQFT
     sqft_posted:      bool            = False
     listing_date:     str             = ""
+    listing_date_read: bool           = True   # False: no time on site found, so today was used
     property_type:    Optional[str]   = None   # one of models.constants.PROPERTY_TYPES, or None
     type_basis:       str             = ""     # what on the listing the type was read from
     units:            int             = 0
@@ -84,7 +85,9 @@ class ListingData:
 
 _POSTAL_RE = re.compile(r"\b[A-Za-z]\d[A-Za-z]\s*\d[A-Za-z]\d\b")
 _NUMBER_RE = re.compile(r"\d[\d,]*(?:\.\d+)?")
-_TIME_ON_RE = re.compile(r"(\d+)\s*(hour|day|week|month)s?", re.IGNORECASE)
+_TIME_ON_RE = re.compile(r"(\d+)\s*\+?\s*(minute|hour|day|week|month|year)s?", re.IGNORECASE)
+_TIME_ON_LABEL_RE = re.compile(r"time\s+on\s+realtor", re.IGNORECASE)
+_BRACKETED_RE = re.compile(r"\s*\([^)]*\)?")
 
 _TAX_LABEL_RE     = re.compile(r"\btax", re.IGNORECASE)
 _STOREYS_LABEL_RE = re.compile(r"^\s*(?:number of\s+)?(?:storeys?|stories|floors)\s*$", re.IGNORECASE)
@@ -172,19 +175,31 @@ def parse_sqft(pairs) -> Optional[float]:
     return None
 
 
-def parse_time_on_realtor(text, today: date = None) -> str:
-    """The listing date from realtor.ca's 'Time on REALTOR.ca' value ('12 days').
+def time_on_realtor_text(data, pairs) -> str:
+    """The listing's 'Time on REALTOR.ca' value. The extractor reports it as its own
+    field on some listings and only as a row of the details table on others, so
+    both places are read."""
+    for text in ((data or {}).get("time_on_realtor"), _first_value(pairs, _TIME_ON_LABEL_RE)):
+        if text and _TIME_ON_RE.search(str(text)):
+            return str(text)
+    return ""
 
-    Hours → today; days / weeks / months are counted back from today (×1, ×7, ×30).
-    Falls back to today when the value is absent or unreadable. ISO date string."""
+
+def parse_time_on_realtor(text, today: date = None) -> str:
+    """The listing date, counted back from today by realtor.ca's 'Time on REALTOR.ca'
+    value: '9 days' read on 2026-12-11 is a listing date of 2026-12-02.
+
+    Minutes / hours → today; days / weeks / months / years are counted back from
+    today (×1, ×7, ×30, ×365). Falls back to today when the value is absent or
+    unreadable. ISO date string."""
     today = today or date.today()
     m = _TIME_ON_RE.search(str(text or ""))
     if not m:
         return today.isoformat()
     n, unit = int(m.group(1)), m.group(2).lower()
-    if unit == "hour":
+    if unit in ("minute", "hour"):
         return today.isoformat()
-    return (today - timedelta(days={"day": 1, "week": 7, "month": 30}[unit] * n)).isoformat()
+    return (today - timedelta(days={"day": 1, "week": 7, "month": 30, "year": 365}[unit] * n)).isoformat()
 
 
 def _province_code(text) -> str:
@@ -202,6 +217,13 @@ def tidy_street(street: str) -> str:
                     for w in str(street or "").split())
 
 
+def tidy_city(city) -> str:
+    """The city without anything in brackets. realtor.ca adds the neighbourhood to
+    some cities — 'Kingston (East of Sir John A. Blvd)' — and the app keys rents,
+    vacancy and city data on the plain city name."""
+    return re.sub(r"\s{2,}", " ", _BRACKETED_RE.sub("", str(city or ""))).strip(" ,")
+
+
 def split_address(address, postal_address=None) -> tuple:
     """(street, city, province code) from the extractor's address fields.
 
@@ -212,10 +234,15 @@ def split_address(address, postal_address=None) -> tuple:
     street = str(pa.get("streetAddress") or "").strip()
     city   = str(pa.get("addressLocality") or "").strip()
     prov   = _province_code(pa.get("addressRegion"))
+    city = tidy_city(city)
     if street and city and prov:
         return tidy_street(street), city, prov
 
     text = _POSTAL_RE.sub("", str(address or ""))
+    # Drop bracketed text from everything after the street before splitting on
+    # commas: a neighbourhood in brackets can hold a comma of its own.
+    head, sep, rest = text.partition("\n" if "\n" in text else ",")
+    text = head + sep + _BRACKETED_RE.sub("", rest)
     parts = [p.strip() for p in re.split(r"[\n,]+", text) if p.strip()]
     if not parts:
         return street, city, prov
@@ -233,7 +260,7 @@ def split_address(address, postal_address=None) -> tuple:
         tail_city = parts.pop() if len(parts) >= 2 else ""
     else:
         tail_city = parts.pop() if len(parts) >= 2 else ""
-    return tidy_street(street or ", ".join(parts)), (city or tail_city), (prov or tail_prov)
+    return tidy_street(street or ", ".join(parts)), (city or tidy_city(tail_city)), (prov or tail_prov)
 
 
 _UNIT_FIELDS = ("bachelor", "one_br", "two_br", "three_br", "four_br", "unknown")
@@ -338,6 +365,7 @@ def listing_from_extract(data: dict, today: date = None) -> ListingData:
     ptype, basis = map_property_type(details, units, data.get("description"))
     mix = map_unit_mix(units)
     price = data.get("price")
+    time_on = time_on_realtor_text(data, pairs)
 
     return ListingData(
         outcome          = OUTCOME_FOUND,
@@ -351,7 +379,8 @@ def listing_from_extract(data: dict, today: date = None) -> ListingData:
         property_taxes   = parse_taxes(pairs),
         total_sq_ft      = area if area else DEFAULT_SQFT,
         sqft_posted      = bool(area),
-        listing_date     = parse_time_on_realtor(data.get("time_on_realtor"), today),
+        listing_date     = parse_time_on_realtor(time_on, today),
+        listing_date_read = bool(time_on),
         property_type    = ptype,
         type_basis       = basis,
         units            = sum(mix.values()),
@@ -518,7 +547,8 @@ def import_note(listing: ListingData, analysed: bool, today: date = None) -> str
     read.append("sq ft" if listing.sqft_posted else f"no area posted so {DEFAULT_SQFT:,.0f} sq ft assumed")
     if listing.floors:
         read.append("storeys")
-    read.append("listing date")
+    read.append("listing date" if listing.listing_date_read
+                else "no time on REALTOR.ca shown so listing date set to the import date")
     parts = [f"⚠ Imported from realtor.ca on {today.isoformat()}: {listing.listing_url}.",
              "Read from the listing: " + ", ".join(read) + "."]
     if listing.property_type:
