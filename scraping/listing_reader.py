@@ -21,6 +21,7 @@ the "add from a realtor.ca URL" option of both front-ends.
 
 The extractor is imported lazily so the application still starts without it.
 """
+import math
 import re
 from dataclasses import dataclass, field
 from datetime import date, timedelta
@@ -59,7 +60,8 @@ class ListingData:
     address:          str             = ""
     city:             str             = ""
     province:         str             = ""
-    asking_price:     Optional[float] = None
+    asking_price:     Optional[float] = None   # rounded up to the next $1,000
+    price_posted:     Optional[float] = None   # the price exactly as the listing shows it
     mls_number:       str             = ""
     floors:           Optional[int]   = None
     property_taxes:   Optional[float] = None
@@ -279,17 +281,111 @@ def tidy_name(text, street: bool = False) -> str:
     return " ".join(_cap_word(w, i == 0, street) for i, w in enumerate(words))
 
 
+# Street types are saved in their short form, as the portfolio writes them.
+_STREET_TYPE_ABBR = {
+    "street": "St", "avenue": "Ave", "road": "Rd", "drive": "Dr", "boulevard": "Blvd",
+    "crescent": "Cres", "court": "Crt", "place": "Pl", "square": "Sq", "terrace": "Terr",
+    "circle": "Cir", "highway": "Hwy", "parkway": "Pkwy", "heights": "Hts",
+    "gardens": "Gdns", "expressway": "Expy", "freeway": "Fwy",
+}
+# Words that end a street name without a shorter form of their own. Knowing them
+# stops an earlier word being taken for the type ("5 Court Lane" keeps "Court").
+_STREET_TYPE_OTHER = {"lane", "row", "hill", "way", "trail", "line", "close", "gate",
+                      "grove", "walk", "path", "mews", "ridge", "bend", "common", "crossing"}
+_STREET_TYPES = (set(_STREET_TYPE_ABBR) | {v.lower() for v in _STREET_TYPE_ABBR.values()}
+                 | _STREET_TYPE_OTHER)
+_DIRECTION_ABBR = {"north": "N", "south": "S", "east": "E", "west": "W",
+                   "northeast": "NE", "northwest": "NW", "southeast": "SE", "southwest": "SW"}
+_UNIT_MARKER_RE = re.compile(r"^(?:unit|suite|ste|apt|apartment|#\w*|\d+\w?)$", re.IGNORECASE)
+_SLASH_NUMBERS_RE = re.compile(r"^\d+[A-Za-z]?(?:/\d+[A-Za-z]?)+$")
+
+
+def _bare(word: str) -> str:
+    return word.strip(".,").lower()
+
+
+def order_house_numbers(street: str) -> str:
+    """House numbers joined by a slash become a range, lower number first:
+    '1269/1267 Main St' → '1267-1269 Main St'. A fraction after the number
+    ('12 1/2 Main St') is left alone."""
+    words = re.sub(r"(\d[A-Za-z]?)\s*/\s*(?=\d)", r"\1/", str(street or "")).split()
+    for i, word in enumerate(words):
+        if not _SLASH_NUMBERS_RE.match(word):
+            continue
+        if i > 0 and words[i - 1][:1].isdigit():          # 12 1/2
+            continue
+        parts = sorted(word.split("/"), key=lambda p: (int(re.match(r"\d+", p).group()), p))
+        words[i] = parts[0] if parts[0] == parts[-1] else f"{parts[0]}-{parts[-1]}"
+    return " ".join(words)
+
+
+def _abbreviate_segment(words: list) -> list:
+    """One street ('138 King Street West') with its type and trailing compass
+    point in short form ('138 King St W')."""
+    words = list(words)
+    for i, word in enumerate(words[:-1]):                 # Highway 7 → Hwy 7
+        if _bare(word) == "highway" and words[i + 1][:1].isdigit():
+            words[i] = "Hwy"
+    at = max((i for i, w in enumerate(words) if i >= 1 and _bare(w) in _STREET_TYPES), default=None)
+    if at is None or _bare(words[at - 1]) == "the":        # "12 The Boulevard"
+        return words
+    rest = words[at + 1:]
+    if rest and not (_bare(rest[0]) in _DIRECTION_ABBR or rest[0].strip(".,").upper() in _COMPASS
+                     or _UNIT_MARKER_RE.match(rest[0])):
+        return words                                       # the word is part of a longer name
+    short = _STREET_TYPE_ABBR.get(_bare(words[at]))
+    words[at] = (short or words[at].rstrip(".")) + ("," if words[at].endswith(",") else "")
+    if rest and (_bare(rest[0]) in _DIRECTION_ABBR or rest[0].strip(".,").upper() in _COMPASS):
+        tail = "," if rest[0].endswith(",") else ""
+        words[at + 1] = _DIRECTION_ABBR.get(_bare(rest[0]), rest[0].strip(".,").upper()) + tail
+    return words
+
+
+def abbreviate_street(street: str) -> str:
+    """Street types and the compass point after them in short form: Street → St,
+    Avenue → Ave, Road → Rd, …; 'King Street West' → 'King St W'. Each street of a
+    double address ('427 Princess Street & 177 Division Street') is handled."""
+    out, segment = [], []
+    for word in str(street or "").split():
+        if word == "&":
+            out += _abbreviate_segment(segment) + [word]
+            segment = []
+        elif word.endswith(","):
+            out += _abbreviate_segment(segment + [word])
+            segment = []
+        else:
+            segment.append(word)
+    return " ".join(out + _abbreviate_segment(segment))
+
+
 def tidy_street(street: str) -> str:
-    """The street line in tidy capitals — realtor.ca shouts parts of it
-    ('138 King STREET West', '161 CASEY Street'). See ``tidy_name``."""
-    return tidy_name(street, street=True)
+    """The street line as the portfolio writes addresses: ordinary capitals
+    ('161 CASEY Street' → Casey), slash house numbers as a range with the lower
+    first ('1269/1267' → '1267-1269'), and short street types and compass points
+    ('138 King STREET West' → '138 King St W')."""
+    return abbreviate_street(order_house_numbers(tidy_name(street, street=True)))
+
+
+def round_price_up(price) -> Optional[float]:
+    """The asking price rounded up to the next $1,000 ($674,900 → $675,000), as the
+    portfolio records prices. None when there is no usable price."""
+    if not isinstance(price, (int, float)) or isinstance(price, bool) or price <= 0:
+        return None
+    return float(math.ceil(round(float(price), 2) / 1000.0) * 1000)
 
 
 def tidy_city(city) -> str:
-    """The city without anything in brackets. realtor.ca adds the neighbourhood to
-    some cities — 'Kingston (East of Sir John A. Blvd)' — and the app keys rents,
-    vacancy and city data on the plain city name."""
-    return tidy_name(re.sub(r"\s{2,}", " ", _BRACKETED_RE.sub("", str(city or ""))).strip(" ,"))
+    """The city as the portfolio writes it: nothing in brackets, ordinary capitals
+    and no punctuation.
+
+    realtor.ca adds the neighbourhood to some cities — 'Kingston (East of Sir John
+    A. Blvd)' — and writes 'ST. JOHN'S' where the portfolio holds 'St Johns'. The
+    app keys rents, vacancy and city data on the plain city name. Full stops and
+    apostrophes are dropped; hyphens and slashes become spaces."""
+    name = tidy_name(_BRACKETED_RE.sub("", str(city or "")))
+    name = re.sub(r"[-‐-―/]", " ", name)
+    name = re.sub(r"[^\w\s]", "", name)
+    return " ".join(name.split())
 
 
 def split_address(address, postal_address=None) -> tuple:
@@ -441,7 +537,8 @@ def listing_from_extract(data: dict, today: date = None) -> ListingData:
         address          = street,
         city             = city,
         province         = province,
-        asking_price     = float(price) if isinstance(price, (int, float)) and price > 0 else None,
+        asking_price     = round_price_up(price),
+        price_posted     = float(price) if round_price_up(price) else None,
         mls_number       = str(data.get("mls_number") or "").strip(),
         floors           = parse_storeys(pairs),
         property_taxes   = parse_taxes(pairs),
@@ -647,6 +744,8 @@ def import_note(listing: ListingData, analysed: bool, today: date = None) -> str
     from the listing and what still needs checking."""
     today = today or date.today()
     read = ["price", "MLS number"]
+    if listing.price_posted and listing.asking_price and listing.price_posted != listing.asking_price:
+        read[0] = f"price (listed at ${listing.price_posted:,.0f}, rounded up to ${listing.asking_price:,.0f})"
     if listing.property_taxes:
         read.append("taxes")
     read.append("sq ft" if listing.sqft_posted else f"no area posted so {DEFAULT_SQFT:,.0f} sq ft assumed")
