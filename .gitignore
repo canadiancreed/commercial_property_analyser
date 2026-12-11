@@ -12,6 +12,8 @@ __pycache__/
 properties.db
 properties.db-journal
 properties.db-wal
+# Safety copies written before a schema upgrade (DataStore._backup_before_migration)
+*.backup-schema-v*.db
 /db/
 poc_nicegui/_data/
 properties - Copy.json
