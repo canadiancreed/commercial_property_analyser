@@ -6,6 +6,31 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [6.0.1] — 2026-12-11
+
+_Two fixes to "Add from a realtor.ca URL", from the first real imports._
+
+### Fixed
+
+- **Neighbourhood in brackets is dropped from the city.** realtor.ca writes some cities
+  with the neighbourhood after them — "Kingston (East of Sir John A. Blvd)". The import
+  saved that whole text as the city, so the listing sat apart from the other Kingston
+  listings and found no rent rates. Anything in brackets is now removed while the
+  address is read (`tidy_city`), including brackets that hold a comma.
+- **Listing date is counted back from "Time on REALTOR.ca".** The module reports that
+  value as its own field on some listings and only as a row of the details table on
+  others; the app read only the first, so a listing 9 days on the site was saved with
+  the day of the import as its listing date. Both places are now read
+  (`time_on_realtor_text`): 9 days read on 2026-12-11 gives 2026-12-02. "30+ days" and
+  years are understood too. When a listing shows no time on site at all, the import date
+  is still used and the record's note now says so instead of claiming the date was read.
+
+### Not changed
+
+- Records already imported are not rewritten.
+
+---
+
 ## [6.0.0] — 2026-12-10
 
 _Every realtor.ca listing page is now read by the realtor_extractor module._

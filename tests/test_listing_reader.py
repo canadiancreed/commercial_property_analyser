@@ -146,6 +146,8 @@ class TestParsers:
     @pytest.mark.parametrize("text,expected", [
         ("3 hours", "2026-12-10"), ("1 day", "2026-12-09"), ("45 days ago", "2026-10-26"),
         ("2 weeks", "2026-11-26"), ("1 month", "2026-11-10"),
+        ("9 days", "2026-12-01"), ("7 Days", "2026-12-03"), ("30+ days", "2026-11-10"),
+        ("1 year", "2025-12-10"), ("20 minutes", "2026-12-10"),
         ("", "2026-12-10"), (None, "2026-12-10"), ("New", "2026-12-10"),
     ])
     def test_time_on_realtor(self, text, expected):
@@ -180,6 +182,66 @@ class TestAddress:
 
     def test_empty(self):
         assert lr.split_address("") == ("", "", "")
+
+    def test_neighbourhood_in_brackets_is_dropped_from_the_city(self):
+        """realtor.ca: '384 DIVISION STREET / Kingston (East of Sir John A. Blvd), Ontario K7K4A5'."""
+        assert lr.split_address(
+            "384 DIVISION STREET\nKingston (East of Sir John A. Blvd), Ontario K7K4A5") == \
+            ("384 Division Street", "Kingston", "ON")
+
+    def test_brackets_holding_a_comma_do_not_break_the_split(self):
+        assert lr.split_address("9 Main St\nOttawa (Centretown, West of Bank), Ontario") == \
+            ("9 Main St", "Ottawa", "ON")
+        assert lr.split_address("9 Main St, Ottawa (Centretown, West of Bank), ON K1A 0B1") == \
+            ("9 Main St", "Ottawa", "ON")
+
+    def test_brackets_in_the_structured_address_city(self):
+        pa = {"streetAddress": "5 King St", "addressLocality": "Toronto (Bay Street Corridor)",
+              "addressRegion": "ON"}
+        assert lr.split_address("ignored", pa) == ("5 King St", "Toronto", "ON")
+
+    @pytest.mark.parametrize("raw,clean", [
+        ("Kingston (East of Sir John A. Blvd)", "Kingston"),
+        ("Kingston(Downtown)", "Kingston"),
+        ("St. Catharines (446 - Fairview) (extra)", "St. Catharines"),
+        ("Quinte West (Trenton", "Quinte West"),
+        ("Belleville", "Belleville"), ("", ""), (None, ""),
+    ])
+    def test_tidy_city(self, raw, clean):
+        assert lr.tidy_city(raw) == clean
+
+
+class TestListingDate:
+    """The listing date is today minus the listing's 'Time on REALTOR.ca', never
+    simply the day of the import when the listing shows that value."""
+
+    def test_time_on_site_only_in_the_details_table(self):
+        """The Kingston listing: the extractor's own field is empty, the value is a
+        row of the Property Summary."""
+        data = _extract(time_on_realtor=None)
+        data["details"] = {**data["details"],
+                           "Property Summary": {**data["details"].get("Property Summary", {}),
+                                                "Time on REALTOR.ca": "9 days"}}
+        listing = lr.listing_from_extract(data, date(2026, 12, 11))
+        assert listing.listing_date == "2026-12-02" and listing.listing_date_read is True
+
+    def test_the_extractors_own_field_is_used_when_it_has_a_value(self):
+        listing = lr.listing_from_extract(_extract(time_on_realtor="7 days"), TODAY)
+        assert listing.listing_date == "2026-12-03" and listing.listing_date_read is True
+
+    def test_no_time_on_site_anywhere_uses_today_and_says_so(self):
+        data = _extract(time_on_realtor=None)
+        data["details"] = {sec: {k: v for k, v in rows.items() if "REALTOR" not in k}
+                           for sec, rows in data["details"].items()}
+        listing = lr.listing_from_extract(data, TODAY)
+        assert listing.listing_date == "2026-12-10" and listing.listing_date_read is False
+        note = lr.import_note(listing, False, TODAY)
+        assert "no time on REALTOR.ca shown so listing date set to the import date" in note
+
+    def test_import_record_carries_the_counted_back_date(self):
+        data = _extract(time_on_realtor="9 days")
+        record, _ = lr.build_import_record(lr.listing_from_extract(data, TODAY), _resolver(), TODAY)
+        assert record["listing_date"] == "2026-12-01"
 
     def test_tidy_street_leaves_short_capitals_alone(self):
         assert lr.tidy_street("12 QUEEN STREET NW") == "12 Queen Street NW"
