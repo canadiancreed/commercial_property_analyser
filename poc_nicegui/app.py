@@ -1270,6 +1270,11 @@ def _rates_grid_editor(kind):
     _ui.setdefault("rates_reloads", []).append(_reload)
 
     async def save_changes():
+        # Commit any cell still mid-edit before reading the grid. Clicking "Save
+        # changes" while a cell editor is still open leaves that pending value
+        # uncommitted, so get_client_data() returns the old cell — the edit silently
+        # vanished (certain cities "didn't save"). stopEditing flushes it first.
+        await grid.run_grid_method("stopEditing")
         rows = await grid.get_client_data()
         changed = form_logic.changed_rate_rows(state["snap"], rows, col_keys)
         if not changed:
