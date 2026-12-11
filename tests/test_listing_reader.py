@@ -76,7 +76,7 @@ class TestRealShapedListing:
 
     def test_address_is_split_and_tidied(self):
         assert (self.l.address, self.l.city, self.l.province) == \
-            ("10 Example Street West", "Sampletown", "ON")
+            ("10 Example St W", "Sampletown", "ON")
 
     def test_taxes_come_from_the_tax_field(self):
         assert self.l.property_taxes == 37_013.58
@@ -161,7 +161,7 @@ class TestAddress:
 
     def test_displayed_two_line_address(self):
         assert lr.split_address("129 Principale Street\nThe Nation, Ontario K0A 2M0") == \
-            ("129 Principale Street", "The Nation", "ON")
+            ("129 Principale St", "The Nation", "ON")
 
     def test_province_already_a_code(self):
         assert lr.split_address("5 King St, Toronto, ON M5H 2N2") == ("5 King St", "Toronto", "ON")
@@ -187,7 +187,7 @@ class TestAddress:
         """realtor.ca: '384 DIVISION STREET / Kingston (East of Sir John A. Blvd), Ontario K7K4A5'."""
         assert lr.split_address(
             "384 DIVISION STREET\nKingston (East of Sir John A. Blvd), Ontario K7K4A5") == \
-            ("384 Division Street", "Kingston", "ON")
+            ("384 Division St", "Kingston", "ON")
 
     def test_brackets_holding_a_comma_do_not_break_the_split(self):
         assert lr.split_address("9 Main St\nOttawa (Centretown, West of Bank), Ontario") == \
@@ -203,7 +203,7 @@ class TestAddress:
     @pytest.mark.parametrize("raw,clean", [
         ("Kingston (East of Sir John A. Blvd)", "Kingston"),
         ("Kingston(Downtown)", "Kingston"),
-        ("St. Catharines (446 - Fairview) (extra)", "St. Catharines"),
+        ("St. Catharines (446 - Fairview) (extra)", "St Catharines"),
         ("Quinte West (Trenton", "Quinte West"),
         ("Belleville", "Belleville"), ("", ""), (None, ""),
     ])
@@ -244,7 +244,7 @@ class TestListingDate:
         assert record["listing_date"] == "2026-12-01"
 
     def test_tidy_street_leaves_short_capitals_alone(self):
-        assert lr.tidy_street("12 QUEEN STREET NW") == "12 Queen Street NW"
+        assert lr.tidy_street("12 QUEEN STREET NW") == "12 Queen St NW"
         assert lr.tidy_street("12 Queen St E") == "12 Queen St E"
 
     def test_province_written_with_an_ampersand(self):
@@ -252,12 +252,12 @@ class TestListingDate:
         The province was not recognised, so the city landed in the street and the
         province name in the city."""
         assert lr.split_address("161 CASEY Street\nST. JOHN'S, Newfoundland & Labrador A1C2H4") == \
-            ("161 Casey Street", "St. John's", "NL")
+            ("161 Casey St", "St Johns", "NL")
         assert lr.split_address("161 Casey St\nSt. John's Newfoundland & Labrador") == \
-            ("161 Casey St", "St. John's", "NL")
+            ("161 Casey St", "St Johns", "NL")
         pa = {"streetAddress": "161 Casey St", "addressLocality": "ST. JOHN'S",
               "addressRegion": "Newfoundland & Labrador"}
-        assert lr.split_address("ignored", pa) == ("161 Casey St", "St. John's", "NL")
+        assert lr.split_address("ignored", pa) == ("161 Casey St", "St Johns", "NL")
 
     @pytest.mark.parametrize("name", [
         "Alberta", "British Columbia", "Manitoba", "New Brunswick", "Newfoundland & Labrador",
@@ -299,21 +299,23 @@ class TestPortfolioCitySpelling:
     def test_adopt_sets_the_listing_city(self):
         listing = lr.listing_from_extract(
             _extract(address="161 CASEY Street\nST. JOHN'S, Newfoundland & Labrador A1C2H4"), TODAY)
-        assert listing.city == "St. John's"
+        assert listing.city == "St Johns"
         lr.adopt_portfolio_city(listing, self.RECORDS)
-        assert (listing.address, listing.city, listing.province) == ("161 Casey Street", "St Johns", "NL")
+        assert (listing.address, listing.city, listing.province) == ("161 Casey St", "St Johns", "NL")
 
 
 class TestNameCapitals:
     """No street or city is saved all in capitals or all in lower case."""
 
     @pytest.mark.parametrize("raw,clean", [
-        ("ST. JOHN'S", "St. John's"), ("st. john's", "St. John's"),
+        ("ST. JOHN'S", "St Johns"), ("st. john's", "St Johns"), ("St. John's", "St Johns"),
         ("NIAGARA-ON-THE-LAKE", "Niagara-on-the-Lake"), ("niagara-on-the-lake", "Niagara-on-the-Lake"),
-        ("SAULT STE. MARIE", "Sault Ste. Marie"), ("THE NATION", "The Nation"),
+        ("Niagara-on-the-Lake", "Niagara-on-the-Lake"), ("Les Îles-de-la-Madeleine", "Les Îles-de-la-Madeleine"),
+        ("SAULT STE. MARIE", "Sault Ste Marie"), ("THE NATION", "The Nation"),
+        ("St. Marys", "St Marys"), ("St. Catharines", "St Catharines"),
         ("the nation", "The Nation"), ("HEAD OF CHEZZETCOOK", "Head of Chezzetcook"),
-        ("L'ASSOMPTION", "L'Assomption"), ("TROIS-RIVIÈRES", "Trois-Rivières"),
-        ("MCNAB/BRAESIDE", "McNab/Braeside"), ("ottawa", "Ottawa"),
+        ("L'ASSOMPTION", "LAssomption"), ("TROIS-RIVIÈRES", "Trois-Rivières"),
+        ("MCNAB/BRAESIDE", "McNab Braeside"), ("ottawa", "Ottawa"),
         ("Quinte West", "Quinte West"), ("St Marys", "St Marys"), ("McNab", "McNab"),
         ("Kingston (EAST OF SIR JOHN A. BLVD)", "Kingston"),
     ])
@@ -321,12 +323,12 @@ class TestNameCapitals:
         assert lr.tidy_city(raw) == clean
 
     @pytest.mark.parametrize("raw,clean", [
-        ("161 CASEY Street", "161 Casey Street"), ("161 casey street e", "161 Casey Street E"),
-        ("12 MAIN ST", "12 Main St"), ("12 QUEEN STREET NW", "12 Queen Street NW"),
+        ("161 CASEY Street", "161 Casey St"), ("161 casey street e", "161 Casey St E"),
+        ("12 MAIN ST", "12 Main St"), ("12 QUEEN STREET NW", "12 Queen St NW"),
         ("UNIT A 20 FRONT ST", "Unit A 20 Front St"), ("45 2ND AVE", "45 2nd Ave"),
         ("12A KING ST W", "12A King St W"), ("100 MCDONALD RD", "100 McDonald Rd"),
         ("5 O'BRIEN CRT", "5 O'Brien Crt"), ("7 McLeod St", "7 McLeod St"),
-        ("99 HWY 7", "99 Hwy 7"), ("138 King STREET West", "138 King Street West"),
+        ("99 HWY 7", "99 Hwy 7"), ("138 King STREET West", "138 King St W"),
     ])
     def test_street(self, raw, clean):
         assert lr.tidy_street(raw) == clean
@@ -335,7 +337,100 @@ class TestNameCapitals:
         data = _extract(address="161 CASEY Street\nST. JOHN'S, Newfoundland & Labrador A1C2H4")
         record, _ = lr.build_import_record(lr.listing_from_extract(data, TODAY), _resolver(), TODAY)
         assert (record["address"], record["city"], record["province"]) == \
-            ("161 Casey Street", "St. John's", "NL")
+            ("161 Casey St", "St Johns", "NL")
+
+
+class TestStreetConventions:
+    """Addresses are saved the way the portfolio writes them."""
+
+    @pytest.mark.parametrize("raw,clean", [
+        ("1269/1267 MAIN STREET", "1267-1269 Main St"),
+        ("1267/1269 Main St", "1267-1269 Main St"),
+        ("1269 / 1267 Main Street West", "1267-1269 Main St W"),
+        ("1265/1267/1269 King Road", "1265-1269 King Rd"),
+        ("12A/12B Queen Avenue E", "12A-12B Queen Ave E"),
+        ("12 1/2 Main Street", "12 1/2 Main St"),           # a fraction, not two numbers
+        ("249-255 Division St", "249-255 Division St"),     # already lower first
+        ("1269-1267 Main Street", "1267-1269 Main St"),     # a hyphen pair is ordered too
+        ("255-249 Division St", "249-255 Division St"),
+        ("301-25 King St", "25-301 King St"),
+        ("1269 - 1267 Main Street", "1267-1269 Main St"),
+        ("1269–1267 King Road", "1267-1269 King Rd"),       # an en dash
+        ("12B-12A Queen Ave", "12A-12B Queen Ave"),
+        ("427 Princess St & 181-177 Division St", "427 Princess St & 177-181 Division St"),
+        ("45-41 Kennedy Street, Saint John", "41-45 Kennedy St, Saint John"),
+        ("5-7 10th St", "5-7 10th St"), ("10 2nd Ave", "10 2nd Ave"),
+    ])
+    def test_house_number_pairs_become_a_range_lower_first(self, raw, clean):
+        assert lr.tidy_street(raw) == clean
+
+    @pytest.mark.parametrize("raw,clean", [
+        ("10 Elm Street", "10 Elm St"), ("10 Elm Avenue", "10 Elm Ave"), ("10 Elm Road", "10 Elm Rd"),
+        ("10 Elm Drive", "10 Elm Dr"), ("10 Elm Boulevard", "10 Elm Blvd"),
+        ("10 Elm Crescent", "10 Elm Cres"), ("10 Elm Court", "10 Elm Crt"), ("10 Elm Place", "10 Elm Pl"),
+        ("10 Elm Square", "10 Elm Sq"), ("10 Elm Terrace", "10 Elm Terr"), ("10 Elm Circle", "10 Elm Cir"),
+        ("10 Elm Parkway", "10 Elm Pkwy"), ("10 Elm Heights", "10 Elm Hts"),
+        ("10 Elm Gardens", "10 Elm Gdns"), ("99 Highway 7", "99 Hwy 7"),
+        ("10 Elm Lane", "10 Elm Lane"), ("10 Elm St", "10 Elm St"), ("10 Elm St.", "10 Elm St"),
+    ])
+    def test_street_types_are_abbreviated(self, raw, clean):
+        assert lr.tidy_street(raw) == clean
+
+    @pytest.mark.parametrize("raw,clean", [
+        ("138 King Street West", "138 King St W"), ("88 Elm Boulevard North", "88 Elm Blvd N"),
+        ("290 King St. W.", "290 King St W"), ("33 Queen St E.", "33 Queen St E"),
+        ("10 Street NW", "10 St NW"), ("5 Oak Avenue Southwest", "5 Oak Ave SW"),
+        ("200 North Service Road", "200 North Service Rd"),   # a compass point in the name stays
+    ])
+    def test_compass_point_after_the_street_type(self, raw, clean):
+        assert lr.tidy_street(raw) == clean
+
+    @pytest.mark.parametrize("raw,clean", [
+        ("20 Avenue Road", "20 Avenue Rd"), ("5 Court Lane", "5 Court Lane"),
+        ("100 Park Place Mall", "100 Park Place Mall"), ("12 The Boulevard", "12 The Boulevard"),
+        ("15 Street Road", "15 Street Rd"), ("1 Main Street Unit 4", "1 Main St Unit 4"),
+        ("6 Lakeshore Drive #2", "6 Lakeshore Dr #2"),
+        ("427 Princess Street & 177-181 Division Street", "427 Princess St & 177-181 Division St"),
+    ])
+    def test_only_the_street_type_word_is_shortened(self, raw, clean):
+        assert lr.tidy_street(raw) == clean
+
+
+class TestPriceRoundedUp:
+    @pytest.mark.parametrize("posted,saved", [
+        (674_900, 675_000.0), (675_000, 675_000.0), (675_001, 676_000.0), (3_800_000, 3_800_000.0),
+        (649_999.99, 650_000.0), (500, 1_000.0),
+    ])
+    def test_up_to_the_next_thousand(self, posted, saved):
+        assert lr.round_price_up(posted) == saved
+
+    @pytest.mark.parametrize("bad", [0, -5, None, "675000", True])
+    def test_no_usable_price(self, bad):
+        assert lr.round_price_up(bad) is None
+
+    def test_listing_and_record_carry_the_rounded_price(self):
+        listing = lr.listing_from_extract(_extract(price=674_900), TODAY)
+        assert listing.asking_price == 675_000.0 and listing.price_posted == 674_900.0
+        record, _ = lr.build_import_record(listing, _resolver(), TODAY)
+        assert record["asking_price"] == 675_000.0
+        assert "price (listed at $674,900, rounded up to $675,000)" in record["notes"]
+
+    def test_round_price_is_not_remarked_on(self):
+        listing = lr.listing_from_extract(_extract(price=675_000), TODAY)
+        assert "rounded up" not in lr.import_note(listing, False, TODAY)
+
+    def test_listing_without_a_price(self):
+        listing = lr.listing_from_extract(_extract(price=None), TODAY)
+        assert listing.asking_price is None and listing.price_posted is None
+
+    def test_price_check_sees_a_rounded_stored_price_as_unchanged(self):
+        """Stored $675,000 (rounded on import) against a listing still at $674,900."""
+        from scraping.price_comparator import compare, STATUS_SAME
+        from scraping.realtor_scraper import FetchResult
+        listing = lr.listing_from_extract(_extract(price=674_900), TODAY)
+        row = compare(675_000.0, FetchResult(price=listing.asking_price, outcome=OUTCOME_FOUND,
+                                             listing_url=URL))
+        assert row["status"] == STATUS_SAME and row["delta"] == 0
 
 
 class TestPropertyType:
@@ -554,8 +649,9 @@ class TestWithTheRealModule:
     def test_page_source_through_the_real_parser(self):
         listing = lr.read_listing_html(_PAGE.format(url=URL), URL)
         assert listing.found
-        assert (listing.address, listing.city, listing.province) == ("77 Sample Road", "Belleville", "ON")
-        assert listing.asking_price == 649_900 and listing.mls_number == "X9999999"
+        assert (listing.address, listing.city, listing.province) == ("77 Sample Rd", "Belleville", "ON")
+        assert listing.asking_price == 650_000 and listing.price_posted == 649_900   # rounded up
+        assert listing.mls_number == "X9999999"
         assert listing.floors == 2 and listing.total_sq_ft == 2400.0 and listing.sqft_posted
         assert listing.property_taxes == 4321.0
         assert listing.property_type == "Multi-Family"

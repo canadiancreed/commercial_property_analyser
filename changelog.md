@@ -6,6 +6,39 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [6.0.3] — 2026-12-11
+
+_"Add from a realtor.ca URL" saves prices, addresses and cities the way the portfolio
+writes them._
+
+### Changed
+
+- **The asking price is rounded up to the next $1,000** ($674,900 → $675,000). When the
+  listing's price was not already a round thousand, the record's note gives the price as
+  listed. The price check rounds the price it reads the same way, so a stored $675,000
+  against a listed $674,900 is "same", not a $100 change.
+- **House-number pairs are saved as a hyphen range, lower number first**:
+  "1269/1267 Main Street" and "1269-1267 Main Street" both become "1267-1269 Main St".
+- **Street types are saved in short form**: Street → St, Avenue → Ave, Road → Rd,
+  Drive → Dr, Boulevard → Blvd, Crescent → Cres, Court → Crt, Place → Pl, Square → Sq,
+  Terrace → Terr, Circle → Cir, Highway → Hwy, Parkway → Pkwy, Heights → Hts,
+  Gardens → Gdns, Expressway → Expy, Freeway → Fwy. Only the word that is the street
+  type is shortened ("20 Avenue Road" → "20 Avenue Rd"; "5 Court Lane" is unchanged).
+- **The compass point after the street type is shortened too**: "138 King Street West" →
+  "138 King St W", as every address in the portfolio already has it. A compass point
+  inside the name ("200 North Service Road") is kept.
+- **No punctuation in city names**: "St. John's" → "St Johns", "St. Marys" → "St Marys".
+  Full stops and apostrophes are dropped. Hyphens are part of the name and are kept
+  ("Niagara-on-the-Lake"). Where the portfolio already holds the city, its stored
+  spelling is still adopted.
+
+### Not changed
+
+- Records already imported are not rewritten, and the Add / Edit form saves what is
+  typed into it.
+
+---
+
 ## [6.0.2] — 2026-12-11
 
 _Three more fixes to "Add from a realtor.ca URL", from a St. John's listing._
