@@ -247,6 +247,96 @@ class TestListingDate:
         assert lr.tidy_street("12 QUEEN STREET NW") == "12 Queen Street NW"
         assert lr.tidy_street("12 Queen St E") == "12 Queen St E"
 
+    def test_province_written_with_an_ampersand(self):
+        """realtor.ca: '161 CASEY Street / ST. JOHN'S, Newfoundland & Labrador A1C2H4'.
+        The province was not recognised, so the city landed in the street and the
+        province name in the city."""
+        assert lr.split_address("161 CASEY Street\nST. JOHN'S, Newfoundland & Labrador A1C2H4") == \
+            ("161 Casey Street", "St. John's", "NL")
+        assert lr.split_address("161 Casey St\nSt. John's Newfoundland & Labrador") == \
+            ("161 Casey St", "St. John's", "NL")
+        pa = {"streetAddress": "161 Casey St", "addressLocality": "ST. JOHN'S",
+              "addressRegion": "Newfoundland & Labrador"}
+        assert lr.split_address("ignored", pa) == ("161 Casey St", "St. John's", "NL")
+
+    @pytest.mark.parametrize("name", [
+        "Alberta", "British Columbia", "Manitoba", "New Brunswick", "Newfoundland & Labrador",
+        "Newfoundland and Labrador", "Nova Scotia", "Northwest Territories", "Nunavut",
+        "Ontario", "Prince Edward Island", "Quebec", "Québec", "Saskatchewan", "Yukon",
+    ])
+    def test_every_province_name_splits_off_the_city(self, name):
+        street, city, prov = lr.split_address(f"1 Main St\nSometown, {name} A1A1A1")
+        assert (street, city) == ("1 Main St", "Sometown") and len(prov) == 2
+
+
+class TestPortfolioCitySpelling:
+    """An import takes the city spelling the portfolio already uses, so the new
+    record joins the city's other listings and its rent rates."""
+
+    RECORDS = [{"city": "St Johns", "province": "NL"}, {"city": "St Johns", "province": "NL"},
+               {"city": "St. Johns", "province": "NL"}, {"city": "Saint John", "province": "NB"},
+               {"city": "Kingston", "province": "ON"}, {"city": "Windsor", "province": "NS"},
+               {"city": None, "province": None}]
+
+    def test_punctuation_only_difference_adopts_the_most_used_spelling(self):
+        assert lr.portfolio_city("St. John's", "NL", self.RECORDS) == "St Johns"
+
+    def test_capitals_only_difference(self):
+        assert lr.portfolio_city("KINGSTON", "ON", self.RECORDS) == "Kingston"
+
+    def test_a_different_city_is_not_merged(self):
+        assert lr.portfolio_city("Saint Johns", "NL", self.RECORDS) == "Saint Johns"
+        assert lr.portfolio_city("Chatham", "ON", self.RECORDS) == "Chatham"
+
+    def test_same_name_in_another_province_is_not_adopted(self):
+        records = [{"city": "windsor", "province": "NS"}]
+        assert lr.portfolio_city("Windsor", "ON", records) == "Windsor"
+
+    def test_no_records_or_no_city(self):
+        assert lr.portfolio_city("St. John's", "NL", []) == "St. John's"
+        assert lr.portfolio_city("", "NL", self.RECORDS) == ""
+
+    def test_adopt_sets_the_listing_city(self):
+        listing = lr.listing_from_extract(
+            _extract(address="161 CASEY Street\nST. JOHN'S, Newfoundland & Labrador A1C2H4"), TODAY)
+        assert listing.city == "St. John's"
+        lr.adopt_portfolio_city(listing, self.RECORDS)
+        assert (listing.address, listing.city, listing.province) == ("161 Casey Street", "St Johns", "NL")
+
+
+class TestNameCapitals:
+    """No street or city is saved all in capitals or all in lower case."""
+
+    @pytest.mark.parametrize("raw,clean", [
+        ("ST. JOHN'S", "St. John's"), ("st. john's", "St. John's"),
+        ("NIAGARA-ON-THE-LAKE", "Niagara-on-the-Lake"), ("niagara-on-the-lake", "Niagara-on-the-Lake"),
+        ("SAULT STE. MARIE", "Sault Ste. Marie"), ("THE NATION", "The Nation"),
+        ("the nation", "The Nation"), ("HEAD OF CHEZZETCOOK", "Head of Chezzetcook"),
+        ("L'ASSOMPTION", "L'Assomption"), ("TROIS-RIVIÈRES", "Trois-Rivières"),
+        ("MCNAB/BRAESIDE", "McNab/Braeside"), ("ottawa", "Ottawa"),
+        ("Quinte West", "Quinte West"), ("St Marys", "St Marys"), ("McNab", "McNab"),
+        ("Kingston (EAST OF SIR JOHN A. BLVD)", "Kingston"),
+    ])
+    def test_city(self, raw, clean):
+        assert lr.tidy_city(raw) == clean
+
+    @pytest.mark.parametrize("raw,clean", [
+        ("161 CASEY Street", "161 Casey Street"), ("161 casey street e", "161 Casey Street E"),
+        ("12 MAIN ST", "12 Main St"), ("12 QUEEN STREET NW", "12 Queen Street NW"),
+        ("UNIT A 20 FRONT ST", "Unit A 20 Front St"), ("45 2ND AVE", "45 2nd Ave"),
+        ("12A KING ST W", "12A King St W"), ("100 MCDONALD RD", "100 McDonald Rd"),
+        ("5 O'BRIEN CRT", "5 O'Brien Crt"), ("7 McLeod St", "7 McLeod St"),
+        ("99 HWY 7", "99 Hwy 7"), ("138 King STREET West", "138 King Street West"),
+    ])
+    def test_street(self, raw, clean):
+        assert lr.tidy_street(raw) == clean
+
+    def test_imported_record_has_tidy_names(self):
+        data = _extract(address="161 CASEY Street\nST. JOHN'S, Newfoundland & Labrador A1C2H4")
+        record, _ = lr.build_import_record(lr.listing_from_extract(data, TODAY), _resolver(), TODAY)
+        assert (record["address"], record["city"], record["province"]) == \
+            ("161 Casey Street", "St. John's", "NL")
+
 
 class TestPropertyType:
     def _t(self, ptype="", btype="", units=None, description=""):
