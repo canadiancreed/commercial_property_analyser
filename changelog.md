@@ -48,6 +48,9 @@ out of it is removed.
 - **Paste the page source** (desktop dialog): when realtor.ca blocks the automated
   browser, open the listing in your own browser, press Ctrl+U, copy everything and paste
   it; the same import runs with no browser.
+- **No duplicate imports.** A listing already in the portfolio — same MLS number, or
+  the same realtor.ca listing number in a stored link — is reported with the address it
+  is stored under, and nothing is added.
 
 ### Removed
 
@@ -59,9 +62,13 @@ out of it is removed.
 - The module drives Google Chrome, else Microsoft Edge, else Playwright's Chromium, in a
   visible window. Firefox is now used only for the terminal price check's address search.
 - Without the module installed the app still starts; the import says how to install it.
-- Checked against a live listing (138 King Street West, Chatham): read in about 2 seconds
-  and imported as Mixed-Use, 7 units, $3,800,000. Chatham has no rent rates yet, so that
-  record has no income results until rates are added.
+- Checked against a live listing (138 King Street West, Chatham) through the desktop
+  dialog, the terminal option and a built copy of the app: read in about 2 seconds and
+  imported as Mixed-Use, 7 units, $3,800,000. Chatham has no rent rates yet, so that
+  record has no income results until rates are added. The price check was run live on
+  the same listing (search path, stored link, and a dead link falling back to the search).
+- A listing that is gone takes about 30 seconds to give up on in the price check: the
+  module waits that long for a listing to appear (`PRICE_CHECK_CHALLENGE_WAIT_S`).
 
 ---
 

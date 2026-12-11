@@ -474,6 +474,40 @@ def read_listing_html(html: str, url: str = None) -> ListingData:
 
 # ── ListingData → a stored property record ───────────────────────────────────
 
+def _mls_key(value) -> str:
+    return re.sub(r"[^A-Z0-9]", "", str(value or "").upper())
+
+
+def _url_key(value) -> str:
+    """The listing number in a realtor.ca URL — the same listing whatever the slug,
+    scheme or trailing text."""
+    m = re.search(r"/(?:real-estate|immobilier)/(\d+)", str(value or ""))
+    return m.group(1) if m else ""
+
+
+def find_existing(records, listing: ListingData):
+    """The stored record for this listing, or None: the same MLS number, or the same
+    realtor.ca listing number in its stored link. Used so that importing a listing
+    already in the portfolio does not add a second copy under a differently
+    written address."""
+    mls, url = _mls_key(listing.mls_number), _url_key(listing.listing_url)
+    for record in records or []:
+        if mls and _mls_key(record.get("mls_number")) == mls:
+            return record
+        if url and _url_key(record.get("listing_url")) == url:
+            return record
+    return None
+
+
+def already_imported_message(record: dict) -> str:
+    where = ", ".join(str(x) for x in (record.get("address"), record.get("city")) if x)
+    mls = record.get("mls_number")
+    return (f"That listing is already in the portfolio as {where}"
+            + (f" (MLS {mls})" if mls else "")
+            + f", {record.get('status') or 'active'}. Nothing imported. "
+            "Use Edit on that record to change it.")
+
+
 def import_note(listing: ListingData, analysed: bool, today: date = None) -> str:
     """The note saved on an imported record: where it came from, what was read
     from the listing and what still needs checking."""

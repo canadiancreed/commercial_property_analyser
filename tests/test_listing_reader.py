@@ -512,6 +512,38 @@ class TestImportRecord:
         assert stated["commercial_rent_user_entered"] is False
 
 
+class TestAlreadyInThePortfolio:
+    def _listing(self, **over):
+        return _office_listing(**over)
+
+    def test_same_mls_number_is_found_whatever_the_formatting(self):
+        records = [{"address": "1 A St", "mls_number": "X1"},
+                   {"address": "10 Example St W", "mls_number": " 2600-0001 "}]
+        assert lr.find_existing(records, self._listing())["address"] == "10 Example St W"
+
+    def test_same_listing_number_in_the_stored_link(self):
+        records = [{"address": "old", "mls_number": "",
+                    "listing_url": "http://realtor.ca/real-estate/11111111/another-slug?x=1"}]
+        assert lr.find_existing(records, self._listing(mls_number=""))["address"] == "old"
+
+    def test_different_listing_is_not_a_match(self):
+        records = [{"address": "1 A St", "mls_number": "X1",
+                    "listing_url": "https://www.realtor.ca/real-estate/222/1-a-st"}]
+        assert lr.find_existing(records, self._listing()) is None
+
+    def test_blank_values_never_match(self):
+        records = [{"address": "hand entered", "mls_number": "", "listing_url": ""},
+                   {"address": "no keys"}]
+        assert lr.find_existing(records, self._listing(mls_number="", listing_url="")) is None
+        assert lr.find_existing([], self._listing()) is None
+
+    def test_message_names_the_stored_record(self):
+        msg = lr.already_imported_message({"address": "10 Example St W", "city": "Sampletown",
+                                           "mls_number": "26000001", "status": "inactive"})
+        assert "10 Example St W, Sampletown (MLS 26000001), inactive" in msg
+        assert "Nothing imported" in msg
+
+
 class TestListingUrlPersists:
     def test_survives_reanalysis(self, tmp_path):
         from analysis.analyzer import CommercialPropertyAnalyzer

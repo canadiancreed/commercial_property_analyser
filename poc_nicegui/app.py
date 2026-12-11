@@ -986,6 +986,9 @@ def _import_listing(listing):
     if not listing.found or not listing.address:
         why = listing.reason or listing.outcome
         return None, False, f"Could not read that listing: {why} Nothing saved."
+    duplicate = listing_reader.find_existing(store.load_properties(), listing)
+    if duplicate is not None:
+        return None, False, listing_reader.already_imported_message(duplicate)
     record, analysed = listing_reader.build_import_record(listing, resolver)
     return record, analysed, None
 
