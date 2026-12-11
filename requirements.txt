@@ -4,3 +4,7 @@ numpy-financial
 # After `pip install playwright`, download the browser binary it drives:
 #   python -m playwright install firefox
 playwright
+beautifulsoup4
+# v6.0.0: realtor.ca listing pages are read by the realtor_extractor module, a local
+# package that is not on PyPI. Install it into the same environment:
+#   pip install -e D:\Code\realtor_dor_ca_page_data_extractor

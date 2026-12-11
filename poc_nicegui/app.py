@@ -973,92 +973,114 @@ def form_tab():
                   on_click=save_property_from_form).props("unelevated")
 
 
-# ── realtor.ca URL import (scraper, lazily imported) ───────────────────────────
-# The scraper is imported INSIDE the handler so the app/exe starts without Playwright;
-# a missing Playwright/Firefox degrades to a friendly message instead of a crash. The
-# live fetch opens a real Firefox window and may require solving a CAPTCHA by hand.
-def _parse_city_province_simple(addr: str):
-    parts = [p.strip() for p in (addr or "").split(",") if p.strip()]
-    city = province = ""
-    if len(parts) >= 2:
-        tail = parts[-1].split()
-        if tail and len(tail[-1]) == 2 and tail[-1].isalpha():
-            province = tail[-1].upper()
-            city = parts[-2]
-        else:
-            city = parts[-1]
-    return city, province
+# ── realtor.ca URL import (v6.0.0: read by the realtor_extractor module) ───────
+# The listing page is read by scraping.listing_reader, which wraps the owner's
+# realtor_extractor package. It is imported INSIDE the handlers so the app/exe still
+# starts if that module (or Playwright) is missing; that degrades to a message that
+# says how to install it. The live read opens a browser window; if realtor.ca shows a
+# verification step, complete it there. When realtor.ca blocks the automated browser,
+# the dialog offers "paste the page source" instead.
+def _import_listing(listing):
+    """A ListingData read from realtor.ca → (record, analysed, error_msg)."""
+    from scraping import listing_reader
+    if not listing.found or not listing.address:
+        why = listing.reason or listing.outcome
+        return None, False, f"Could not read that listing: {why} Nothing saved."
+    record, analysed = listing_reader.build_import_record(listing, resolver)
+    return record, analysed, None
 
 
 def _import_from_url(url: str):
-    """Fetch a realtor.ca listing → partial record. Returns (record, error_msg)."""
-    url = (url or "").strip()
-    if "realtor.ca" not in url.lower():
-        return None, "That doesn't look like a realtor.ca URL."
+    """Read a realtor.ca listing page → record. Returns (record, analysed, error, blocked)."""
     try:
-        from scraping.realtor_scraper import RealtorScraper, OUTCOME_FOUND
+        from scraping import listing_reader
+        clean, why = listing_reader.check_listing_url(url)
     except Exception as e:
-        return None, (f"Scraper unavailable — Playwright isn't installed. "
-                      f"Run: python -m playwright install firefox. ({e})")
+        return None, False, str(e), False
+    if not clean:
+        return None, False, why, False
     try:
-        with RealtorScraper() as scraper:
-            data = scraper.fetch_listing(url)
+        listing = listing_reader.read_listing(clean)
     except Exception as e:
-        return None, (f"Browser error: {e}. Make sure Firefox is installed "
-                      f"(python -m playwright install firefox).")
-    if data.outcome != OUTCOME_FOUND or not data.address:
-        return None, f"Could not read that listing ({data.outcome}). Nothing saved."
-    city, province = _parse_city_province_simple(data.address)
-    price = data.asking_price or 0
-    fin = load_financing_config()
-    prop = PropertyInput(
-        address=data.address, mls_number=data.mls_number, status="active",
-        original_price=price, asking_price=price,
-        total_sq_ft=data.total_sq_ft, property_taxes=data.property_taxes or 0,
-        down_payment_pct=fin["down_payment_pct"], interest_rate=fin["interest_rate"],
-        term_years=fin["term_years"], hold_years=fin["hold_years"],
-        expense_ratio=None, lease_type="Normal", property_type=None,
-        listing_date=data.listing_date or date.today().isoformat(),
-        city=city, province=province, unit_mix=UnitMix(floors=data.floors or 1),
-    )
-    record = build_partial_record(prop)
-    record["notes"] = (
-        f"⚠ Imported from realtor.ca on {date.today().isoformat()}: "
-        f"{getattr(data, 'listing_url', url)}. Auto-filled price, MLS, taxes, sq ft, "
-        f"listing date. VERIFY/ADD: property type, unit count & type, lease type.")
-    return record, None
+        return None, False, f"Browser error: {e}", False
+    record, analysed, err = _import_listing(listing)
+    return record, analysed, err, (listing.outcome == listing_reader.OUTCOME_BLOCKED)
+
+
+def _import_from_html(html: str, url: str = ""):
+    """Page source pasted from the user's own browser → (record, analysed, error)."""
+    try:
+        from scraping import listing_reader
+        listing = listing_reader.read_listing_html(html, (url or "").strip() or None)
+    except Exception as e:
+        return None, False, str(e)
+    return _import_listing(listing)
 
 
 async def open_url_import():
-    with ui.dialog() as dialog, ui.card().classes("w-[560px] max-w-[92vw] p-4 gap-2"):
+    with ui.dialog() as dialog, ui.card().classes("w-[620px] max-w-[92vw] p-4 gap-2"):
         ui.label("Add from a realtor.ca URL").classes("font-semibold text-slate-800")
-        ui.label("Opens a Firefox window to read the listing — solve any CAPTCHA there if "
-                 "prompted. Saves an incomplete record; add property type + units via Edit.").classes(
+        ui.label("Opens a browser window to read the listing. If realtor.ca shows a "
+                 "verification step, complete it in that window. Property type and units are "
+                 "read from the listing where it states them — check them afterwards.").classes(
             "text-xs text-slate-500")
         url_in = ui.input("realtor.ca listing URL").classes("w-full")
+
+        def _saved(record, analysed):
+            store.save_property(record)
+            city_note = None
+            if record.get("city") and record.get("province"):
+                created = store.ensure_city_reference_data(record["city"], record["province"])
+                city_note = form_logic.city_data_needed_message(created)
+            dialog.close()
+            refresh_portfolio()
+            if analysed:
+                state = "analysed — check the type and units via Edit"
+            elif record.get("property_type"):
+                state = ("saved, but there is no income analysis yet — it needs rent rates "
+                         "for the city")
+            else:
+                state = "saved incomplete — add the property type via Edit"
+            ui.notify(f'Imported "{record.get("address")}": {state}.'
+                      + (f" {city_note}" if city_note else ""),
+                      type="positive", multi_line=True, timeout=9000)
+
+        with ui.expansion("Blocked? Paste the page source instead").classes("w-full") as paste_box:
+            ui.label("Open the listing in your own browser, press Ctrl+U, then Ctrl+A and "
+                     "Ctrl+C, and paste here.").classes("text-xs text-slate-500")
+            html_in = ui.textarea("Page source").props(
+                "outlined input-style=height:120px").classes("w-full")
+
+            async def do_paste():
+                if not (html_in.value or "").strip():
+                    ui.notify("Paste the page source first.", type="warning"); return
+                record, analysed, err = await asyncio.to_thread(
+                    _import_from_html, html_in.value, url_in.value)
+                if err:
+                    ui.notify(err, type="warning", multi_line=True, timeout=9000); return
+                _saved(record, analysed)
+
+            ui.button("Import from page source", icon="content_paste",
+                      on_click=do_paste).props("outline no-caps dense")
+
         with ui.row().classes("w-full justify-end gap-2 mt-1"):
             ui.button("Cancel", on_click=dialog.close).props("flat")
 
             async def do_fetch():
-                note = ui.notification("Opening Firefox and reading the listing…",
+                note = ui.notification("Opening the browser and reading the listing…",
                                        spinner=True, timeout=None)
                 try:
-                    record, err = await asyncio.to_thread(_import_from_url, url_in.value)
+                    record, analysed, err, blocked = await asyncio.to_thread(
+                        _import_from_url, url_in.value)
                 finally:
                     note.dismiss()
                 if err:
-                    ui.notify(err, type="warning", multi_line=True, timeout=9000)
+                    if blocked:
+                        paste_box.open()
+                        err += " Use “paste the page source” below."
+                    ui.notify(err, type="warning", multi_line=True, timeout=12000)
                     return
-                store.save_property(record)
-                city_note = None
-                if record.get("city") and record.get("province"):
-                    created = store.ensure_city_reference_data(record["city"], record["province"])
-                    city_note = form_logic.city_data_needed_message(created)
-                dialog.close()
-                refresh_portfolio()
-                ui.notify(f'Imported "{record.get("address")}" — complete it via Edit.'
-                          + (f" {city_note}" if city_note else ""),
-                          type="positive")
+                _saved(record, analysed)
 
             ui.button("Fetch & add", icon="download", on_click=do_fetch).props("unelevated")
     dialog.open()

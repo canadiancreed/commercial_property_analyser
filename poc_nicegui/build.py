@@ -1,4 +1,4 @@
-"""Reproducible build of the Commercial Property Analyser desktop .exe (PyInstaller).
+r"""Reproducible build of the Commercial Property Analyser desktop .exe (PyInstaller).
 
     python poc_nicegui/build.py            # onefile  (single file; slower first start)
     python poc_nicegui/build.py --onedir   # onedir   (a folder to zip; faster start)
@@ -7,12 +7,17 @@ Bundles NiceGUI, the embedded shipped data (the data/seeds package — v5.0.0 re
 json/ + config/ files), the Playwright driver, and the app icon. It bundles no property
 data: the SQLite DB is the single source of truth, so a fresh install starts with an empty
 database that seeds its reference data from data/seeds on first run (property import is a
-separate, explicit action). The *target machine* still needs a Firefox
-browser for the realtor.ca scraper:
+separate, explicit action).
 
-    python -m playwright install firefox
+v6.0.0: realtor.ca listing pages are read by the realtor_extractor module, which must be
+installed in the Python that runs this build:
 
-(Bundling the Firefox binary itself into the exe is not done yet — see poc_nicegui/TODO.md.)
+    pip install -e D:\Code\realtor_dor_ca_page_data_extractor
+
+It drives Google Chrome, else Microsoft Edge, else Playwright's Chromium, so the *target
+machine* needs one of those for "Add from a realtor.ca URL". Firefox
+(`python -m playwright install firefox`) is only needed for the terminal price check's
+address search.
 Output: the exe is written straight to the PROJECT ROOT (CommercialPropertyAnalyser.exe for
 onefile; a CommercialPropertyAnalyser/ folder for onedir), so the copy you launch is always
 the latest — no stale dist/ copy. PyInstaller's scratch (build dir + .spec) goes to the
@@ -26,6 +31,16 @@ import subprocess
 from pathlib import Path
 
 import nicegui
+
+# v6.0.0: the listing reader. It is an editable install of a local folder, which
+# PyInstaller does not always follow on its own, so the folder is passed explicitly.
+try:
+    import realtor_extractor as _rx
+except ImportError:
+    sys.exit("ERROR: the realtor_extractor module is not installed for this Python, so the "
+             "built app could not read realtor.ca listings. Install it, then rebuild:\n"
+             "    pip install -e D:\\Code\\realtor_dor_ca_page_data_extractor")
+RX_PARENT = Path(_rx.__file__).resolve().parent.parent
 
 # Project root = the nearest ancestor (including this file's own dir) that contains the
 # poc_nicegui/ source. This lets build.py run from poc_nicegui/build.py OR from a copy
@@ -70,6 +85,12 @@ try:
         # not json/ + config/ files. seeds is imported lazily (from data import seeds inside
         # functions), so force-collect its submodules to guarantee they land in the exe.
         "--collect-submodules", "data.seeds",
+        # v6.0.0: realtor_extractor (and BeautifulSoup, which it parses with) are imported
+        # lazily inside scraping/listing_reader.py.
+        "--paths", str(RX_PARENT),
+        "--collect-submodules", "realtor_extractor",
+        "--collect-submodules", "scraping",
+        "--hidden-import", "bs4",
         "--distpath", str(ROOT),                 # exe lands at the project root
         "--workpath", str(SCRATCH / "build"),    # scratch out of the repo (system temp)
         "--specpath", str(SCRATCH),

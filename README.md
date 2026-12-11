@@ -1,4 +1,4 @@
-# Commercial Property Analyser v5.12.0
+# Commercial Property Analyser v6.0.0
 
 A terminal-based tool for evaluating Canadian commercial real estate investments. It calculates key performance metrics (Cap Rate, NOI, DSCR, IRR, Cash-on-Cash, Equity Multiple, and more), scores properties against configurable thresholds, ranks cities by investment opportunity, and generates HTML reports — all from a single interactive menu backed by a local SQLite database.
 
@@ -450,8 +450,11 @@ Each opens a single-purpose HTML report in the browser, built from the same scor
 **Regulation thresholds (option `g`)**
 Which properties fall under which rules, by unit (door) count — e.g. commercial mortgage at 5+, CMHC MLI, the GST/HST rental rebate unit test at 4+, Ontario's multi-residential tax class at 7+, RentSafeTO at 10+ units and 3+ storeys in Toronto, Quebec's 6+ dwelling tax rate. Each rule shows its threshold, a confidence level and a source link; click a rule to filter to it. The two rules that change financing (5+ units, CMHC MLI) also show each property's score and the score it would have without the rule — computed by re-analysing with `financing_config.rules_disabled(...)` (`analysis/rule_impact.py`); the same appears in the Investment Report popup. Also a door-count band table by province. A screening aid, not legal advice — thresholds researched Nov 2026; update `RULES` in `reporting/regulation_report.py` when they change.
 
+**Add from a realtor.ca URL (desktop app: Add / Edit Property; terminal: option `u`)**
+Paste a listing URL and the page is read by the **`realtor_extractor` module** (v6.0.0) — a separate local package, installed with `pip install -e D:\Code\realtor_dor_ca_page_data_extractor`. `scraping/listing_reader.py` maps its output onto the app's fields: street, city, province, price, MLS number, taxes, floor area (5,000 sq ft assumed when none is posted), storeys and listing date. Property type and unit mix are taken from the listing where it states them — a commercial listing that also describes dwelling units is read as Mixed-Use, whatever realtor.ca's own "Property Type" says — and the record is then analysed on import; otherwise it is saved incomplete for completion via Edit. Rents or NOI the listing states are reported in the record's notes but not applied. The listing link is stored on the record (`listing_url`). The module opens a Chrome (or Edge) window; if realtor.ca blocks it, the desktop dialog accepts the page source pasted from your own browser instead.
+
 **Price check (option p)**
-Drives a real browser to look each stored property up on realtor.ca and reports which prices have dropped, risen, or been delisted since you saved them. Progress is checkpointed so a long sweep can be resumed.
+Looks each stored property up on realtor.ca and reports which prices have dropped, risen, or been delisted since you saved them. A record with a stored listing link is opened directly; otherwise the address is web-searched (in Firefox) to find the listing. Either way the listing page itself is read by the `realtor_extractor` module. Progress is checkpointed so a long sweep can be resumed.
 
 ---
 

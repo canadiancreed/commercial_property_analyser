@@ -1,23 +1,22 @@
-"""realtor.ca listing price scraper, driven by Playwright.
+"""Find a property's realtor.ca listing by web search, for the price check.
 
 realtor.ca's own search is unreliable (wrong matches, missing listings, heavy
-JS), so instead we **web-search the address, open the first realtor.ca listing
-link, and read the price straight off that listing's detail page**. The search
-sends us directly to the right listing, sidestepping realtor.ca's map/search
-entirely. We search with DuckDuckGo's HTML endpoint — Google and Bing both
-CAPTCHA automated queries, DuckDuckGo does not.
+JS), so the price check **web-searches the address** and takes the realtor.ca
+listing links from the results. We search with DuckDuckGo's HTML endpoint —
+Google and Bing both CAPTCHA automated queries, DuckDuckGo does not.
 
-To survive realtor.ca's Akamai bot defences this drives Firefox with a persistent
-on-disk profile, suppresses the automation fingerprint (Firefox prefs + an init
-script), and relies on a one-time human warm-up (``open_home``) to clear the
-initial challenge — the resulting cookie carries the batch.
+v6.0.0: this module no longer reads realtor.ca pages. The listing page itself is
+read by ``scraping.listing_reader`` (the owner's ``realtor_extractor`` module);
+what is left here is only the search step — building the query, matching result
+links to the stored address, and the Firefox session that loads the search
+results page.
+
+The search runs in Firefox with a persistent on-disk profile and a one-time
+human warm-up (``open_home``) to clear any search-engine challenge.
 
 Memory: each lookup runs in its own page that is closed afterwards, and the whole
 browser context is recycled every ``recycle_every`` lookups, so a long sweep does
 not grow until it hangs.
-
-When realtor.ca (or the search engine) changes its markup, the selectors below are the single
-place to fix.
 """
 
 import logging
@@ -26,12 +25,11 @@ import random
 import re
 import time
 from dataclasses import dataclass
-from datetime import date, timedelta
 from typing import Optional
 from urllib.parse import quote_plus
 
 from core.address import _display_address, _parse_address_sort
-from models.constants import CANADIAN_PROVINCES, PROVINCE_NAME_TO_CODE
+from models.constants import CANADIAN_PROVINCES
 from scraping.firefox_launcher import launch_persistent_firefox
 
 logger = logging.getLogger(__name__)
@@ -96,57 +94,16 @@ REALTOR_LINKS_JS = r"""
 }
 """
 
-# Blocking overlays on a realtor.ca listing page — feedback survey (answer No)
-# and the cookie banner (Dismiss). Each visible match is clicked.
-DISMISS_SELECTORS = [
-    "button:text-is('No')",
-    "a:text-is('No')",
-    "button:has-text('Dismiss')",
-    "a:has-text('Dismiss')",
-    "[aria-label='Close']",
-    "[aria-label='close']",
-]
-
-# Price element on a listing detail page.
-PRICE_SELECTORS = [
-    "#listingPriceValue",
-    "[data-testid='listing-price']",
-    "[class*='listingDetailsPrice']",
-    "[class*='ListingPrice']",
-    "h1 [class*='price']",
-]
-
-# Address element on a listing detail page.
-ADDRESS_SELECTORS = [
-    "#listingAddress",
-    "[data-testid='listing-address']",
-    "[class*='listingAddress']",
-    "h1[class*='address']",
-]
-
-# realtor.ca anti-bot challenge markers (kept specific so a bare 'captcha' in the
-# site-wide reCAPTCHA script can't flag a good page as blocked).
-BLOCK_MARKERS = ("access denied", "you don't have permission to access",
-                 "pardon our interruption", "request unsuccessful",
-                 "unusual traffic", "/cdn-cgi/challenge", "just a moment",
-                 "verify you are a human")
-
 # Search-engine "are you a robot" interstitial.
 SEARCH_BLOCK_MARKERS = ("unusual traffic", "detected unusual",
                         "/sorry/index", "verify you are a human",
                         "are you a robot")
 
-# The listing detail page is no longer live (sold / expired / removed).
-NOT_FOUND_MARKERS = ("no longer available", "listing has expired",
-                     "listing not found", "page not found",
-                     "has been sold", "property not found")
-
-# Outcome values for FetchResult.outcome.
-OUTCOME_FOUND     = "found"
-OUTCOME_NOT_FOUND = "not_found"
-OUTCOME_BLOCKED   = "blocked"
-
-_PRICE_RE = re.compile(r"\$\s?([\d][\d,]{2,})")
+# Outcome values for FetchResult.outcome (shared with the listing reader).
+from scraping.listing_reader import (   # noqa: E402
+    OUTCOME_FOUND, OUTCOME_NOT_FOUND, OUTCOME_BLOCKED,
+    ListingReader, PRICE_CHECK_CHALLENGE_WAIT_S,
+)
 
 
 @dataclass
@@ -223,30 +180,6 @@ def _diagnose_no_candidates(raw_links, address: str, city: str = "") -> str:
                "; ".join(slugs[:6]) + (" …" if len(slugs) > 6 else "")))
 
 
-# Square footage used when a listing does not post a floor/building area.
-DEFAULT_SQFT = 5000.0
-
-
-@dataclass
-class ListingData:
-    """Basic data parsed from a single realtor.ca listing detail page.
-
-    Populated by ``RealtorScraper.fetch_listing``. Fields that aren't posted on
-    the listing stay None (except ``total_sq_ft``, which defaults to DEFAULT_SQFT).
-    Units, unit type, and property type are deliberately absent — they can't be
-    read reliably, so the imported record is saved incomplete for manual entry.
-    """
-    outcome:        str             = OUTCOME_BLOCKED
-    address:        str             = ""
-    asking_price:   Optional[float] = None
-    mls_number:     str             = ""
-    floors:         Optional[int]   = None
-    property_taxes: Optional[float] = None
-    total_sq_ft:    float           = DEFAULT_SQFT
-    listing_date:   str             = ""
-    listing_url:    str             = ""
-
-
 def build_query(address: str, city: str = "", province: str = "") -> str:
     """Build the address text used in the search query.
 
@@ -266,128 +199,6 @@ def build_query(address: str, city: str = "", province: str = "") -> str:
 def search_query(address: str, city: str = "", province: str = "") -> str:
     """Full web-search query string, restricted to realtor.ca."""
     return build_query(address, city, province) + " site:realtor.ca"
-
-
-def _parse_price(text: str) -> Optional[float]:
-    """Pull the first dollar amount out of a price string like '$1,250,000'."""
-    if not text:
-        return None
-    m = _PRICE_RE.search(text)
-    if not m:
-        return None
-    try:
-        return float(m.group(1).replace(",", ""))
-    except ValueError:
-        return None
-
-
-# ── Listing-detail parsers (pure, no network — used by fetch_listing) ──────────
-# realtor.ca renders detail fields as a label followed by its value. These read
-# the page's body text (not brittle CSS paths), so a layout reshuffle that keeps
-# the same labels keeps working. Each returns None/absent when the label is gone.
-
-_MLS_RE     = re.compile(r"MLS\s*®?\s*(?:Number|No\.?|#)?\s*[:#]?\s*([A-Za-z]?\d[\dA-Za-z\-]{4,})",
-                         re.IGNORECASE)
-_STOREYS_RE = re.compile(r"(\d+(?:\.\d+)?)\s*\n?\s*Storeys?|Storeys?\s*[:#]?\s*(\d+(?:\.\d+)?)",
-                         re.IGNORECASE)
-_TAXES_RE   = re.compile(r"Annual\s+Property\s+Tax(?:es)?\s*[:#]?\s*\$?\s*([\d][\d,]*)",
-                         re.IGNORECASE)
-# Floor/building area, optionally a range "1,000 - 2,000 sqft". The label may be
-# followed by "(approx)", a colon, etc. — [^\d\n]* skips that up to the first digit.
-_SQFT_RE    = re.compile(
-    r"(?:Floor\s+Space|Building\s+Area|Size|Square\s+Footage)[^\d\n]*"
-    r"([\d][\d,]*)(?:\s*-\s*([\d][\d,]*))?\s*(?:sq|ft)",
-    re.IGNORECASE)
-# "Time on REALTOR.ca" — a number plus a unit (hour/day/week/month).
-_TIME_ON_RE = re.compile(
-    r"Time\s+on\s+REALTOR\.?ca\s*[:#]?\s*(\d+)\s*(hour|day|week|month)s?",
-    re.IGNORECASE)
-# Canadian postal code, e.g. "K0A 2M0" / "K0A2M0".
-_POSTAL_RE  = re.compile(r"\b[A-Za-z]\d[A-Za-z]\s*\d[A-Za-z]\d\b")
-
-
-def _to_float(s: str) -> Optional[float]:
-    try:
-        return float((s or "").replace(",", ""))
-    except (ValueError, AttributeError):
-        return None
-
-
-def _parse_mls(text: str) -> str:
-    """The listing's MLS® number, or '' if not present."""
-    m = _MLS_RE.search(text or "")
-    return m.group(1).strip() if m else ""
-
-
-def _parse_storeys(text: str) -> Optional[int]:
-    """Number of storeys (→ floors), rounded down, or None if not present."""
-    m = _STOREYS_RE.search(text or "")
-    if not m:
-        return None
-    raw = m.group(1) or m.group(2)
-    val = _to_float(raw)
-    return int(val) if val else None
-
-
-def _parse_taxes(text: str) -> Optional[float]:
-    """Annual property taxes in dollars, or None if not present."""
-    m = _TAXES_RE.search(text or "")
-    return _to_float(m.group(1)) if m else None
-
-
-def _parse_sqft(text: str) -> float:
-    """Floor/building area in sq ft.
-
-    Returns the midpoint when given as a range ('A - B'); falls back to
-    DEFAULT_SQFT when no area is posted.
-    """
-    m = _SQFT_RE.search(text or "")
-    if not m:
-        return DEFAULT_SQFT
-    lo = _to_float(m.group(1))
-    if lo is None:
-        return DEFAULT_SQFT
-    hi = _to_float(m.group(2)) if m.group(2) else None
-    return (lo + hi) / 2 if hi is not None else lo
-
-
-def _parse_time_on_realtor(text: str, today: date = None) -> str:
-    """Derive the listing date from realtor.ca's 'Time on REALTOR.ca' field.
-
-    Hours → today (listed today); days/weeks/months → counted backwards from
-    today (weeks×7, months×30). Falls back to today when the field is absent or
-    unparseable. Returns an ISO date string.
-    """
-    today = today or date.today()
-    m = _TIME_ON_RE.search(text or "")
-    if not m:
-        return today.isoformat()
-    n    = int(m.group(1))
-    unit = m.group(2).lower()
-    if unit == "hour":
-        return today.isoformat()
-    days = {"day": 1, "week": 7, "month": 30}.get(unit, 1) * n
-    return (today - timedelta(days=days)).isoformat()
-
-
-def _clean_listing_address(raw: str) -> str:
-    """Normalise a realtor.ca address to '<street>, <city>, <CODE>'.
-
-    Strips the postal code and converts a spelled-out province name to its
-    2-letter code, so the result parses cleanly through menu._parse_city_province.
-    A province already in code form is left as-is.
-    """
-    addr = _POSTAL_RE.sub("", raw or "").strip()
-    addr = re.sub(r"\s+,", ",", addr).strip().strip(",").strip()
-    parts = [p.strip() for p in addr.split(",") if p.strip()]
-    if parts:
-        last = parts[-1]
-        code = PROVINCE_NAME_TO_CODE.get(last.lower())
-        if code:
-            parts[-1] = code
-        elif last.upper() in CANADIAN_PROVINCES:
-            parts[-1] = last.upper()
-    return ", ".join(parts)
 
 
 # Street-word abbreviations expanded on both the stored address and the listing
@@ -501,7 +312,7 @@ class RealtorScraper:
     def __init__(self, headless: bool = False, min_delay: float = 6.0,
                  max_delay: float = 14.0, nav_timeout_ms: int = 30000,
                  user_data_dir: str = USER_DATA_DIR, recycle_every: int = 40,
-                 allow_profile_reset: bool = True):
+                 allow_profile_reset: bool = True, listing_reader=None):
         self._headless            = headless
         self._min_delay           = min_delay
         self._max_delay           = max_delay
@@ -509,6 +320,10 @@ class RealtorScraper:
         self._user_data_dir       = user_data_dir
         self._recycle_every       = recycle_every
         self._allow_profile_reset = allow_profile_reset
+        # Reads the realtor.ca listing page (realtor_extractor). Created on first
+        # use; pass one in to share a browser or to substitute it in tests.
+        self._listing_reader      = listing_reader
+        self._owns_reader         = listing_reader is None
         self._pw                  = None
         self._context             = None
         self._page                = None
@@ -562,6 +377,11 @@ class RealtorScraper:
         return self
 
     def __exit__(self, exc_type, exc, tb):
+        try:
+            if self._listing_reader is not None and self._owns_reader:
+                self._listing_reader.close()
+        except Exception:
+            pass
         try:
             if self._context:
                 self._context.close()
@@ -624,22 +444,6 @@ class RealtorScraper:
                 continue
         return None
 
-    def _dismiss_overlays(self):
-        """Close blocking pop-ups (feedback survey 'No', cookie 'Dismiss')."""
-        for _ in range(2):
-            acted = False
-            for sel in DISMISS_SELECTORS:
-                loc = self._page.locator(sel).first
-                try:
-                    if loc.count() and loc.is_visible():
-                        loc.click(timeout=2000)
-                        acted = True
-                        time.sleep(random.uniform(0.3, 0.7))
-                except Exception:
-                    continue
-            if not acted:
-                break
-
     def _dismiss_consent(self):
         btn = self._first_visible(CONSENT_SELECTORS)
         if btn is not None:
@@ -649,115 +453,29 @@ class RealtorScraper:
             except Exception:
                 pass
 
-    def _is_blocked(self) -> bool:
-        try:
-            title = (self._page.title() or "").lower()
-            body  = (self._page.content() or "").lower()
-        except Exception:
-            return True
-        return any(m in title or m in body for m in BLOCK_MARKERS)
+    def _reader(self):
+        if self._listing_reader is None:
+            self._listing_reader = ListingReader(challenge_wait=PRICE_CHECK_CHALLENGE_WAIT_S)
+        return self._listing_reader
 
-    def _read_price(self) -> Optional[float]:
-        loc = self._first_visible(PRICE_SELECTORS)
-        if loc is not None:
-            try:
-                price = _parse_price(loc.inner_text())
-                if price is not None:
-                    return price
-            except Exception:
-                pass
-        return None
-
-    def _read_address(self) -> str:
-        """Read the listing's address element, or '' if not found."""
-        loc = self._first_visible(ADDRESS_SELECTORS)
-        if loc is not None:
-            try:
-                return (loc.inner_text() or "").strip()
-            except Exception:
-                pass
-        return ""
-
-    def fetch_listing(self, url: str) -> ListingData:
-        """Open a pasted realtor.ca listing URL and parse its basic data.
-
-        Reuses the same overlay/block plumbing as ``fetch_price`` and reads the
-        page's body text once, running the pure parsers over it. Never raises:
-        any failure maps to OUTCOME_BLOCKED. Units, unit type, and property type
-        are NOT parsed (they can't be read reliably) — the caller saves an
-        incomplete record for manual completion.
-        """
+    def find_listing_urls(self, address: str, city: str = "", province: str = "") -> tuple:
+        """Web-search the address and return (candidate realtor.ca listing URLs,
+        outcome, reason). Candidates are the result links whose address matches,
+        most recent listing first. With no candidates the outcome says why:
+        OUTCOME_BLOCKED (search engine robot check / error) or OUTCOME_NOT_FOUND."""
+        label = _addr_label(address, city, province)
         page = self._context.new_page()
         self._page = page
         try:
-            resp = page.goto(url, wait_until="domcontentloaded", referer=SEARCH_HOME)
-            time.sleep(random.uniform(1.5, 2.5))
-            self._dismiss_overlays()
-            if self._is_blocked():
-                return ListingData(outcome=OUTCOME_BLOCKED, listing_url=url)
-            if resp is not None and resp.status >= 400:
-                return ListingData(outcome=OUTCOME_NOT_FOUND, listing_url=url)
-
-            body = ""
-            try:
-                body = page.inner_text("body") or ""
-            except Exception:
-                body = (page.content() or "")
-            if any(m in body.lower() for m in NOT_FOUND_MARKERS):
-                return ListingData(outcome=OUTCOME_NOT_FOUND, listing_url=url)
-
-            address = _clean_listing_address(self._read_address())
-            if not address:
-                # Fall back to the URL slug (street + locality words).
-                address = _clean_listing_address(_listing_slug(url))
-
-            return ListingData(
-                outcome        = OUTCOME_FOUND,
-                address        = address,
-                asking_price   = self._read_price(),
-                mls_number     = _parse_mls(body),
-                floors         = _parse_storeys(body),
-                property_taxes = _parse_taxes(body),
-                total_sq_ft    = _parse_sqft(body),
-                listing_date   = _parse_time_on_realtor(body),
-                listing_url    = url,
-            )
-        except Exception:
-            return ListingData(outcome=OUTCOME_BLOCKED, listing_url=url)
-        finally:
-            try:
-                page.close()
-            except Exception:
-                pass
-
-    def fetch_price(self, address: str, city: str = "",
-                    province: str = "") -> FetchResult:
-        """Search the address, open the first realtor.ca listing, read its price.
-
-        Runs in its own page (closed afterwards) and recycles the browser every
-        ``recycle_every`` lookups to bound memory. Never raises: any failure maps
-        to OUTCOME_BLOCKED so a single bad lookup cannot abort a batch sweep.
-        """
-        self._throttle()
-        self._fetch_count += 1
-        if self._recycle_every and self._fetch_count % self._recycle_every == 0:
-            self._recycle()
-
-        page = self._context.new_page()
-        self._page = page
-        try:
-            # 1) Web-search the address (restricted to realtor.ca).
             page.goto(SEARCH_URL + quote_plus(search_query(address, city, province)),
                       wait_until="domcontentloaded")
             self._dismiss_consent()
             time.sleep(random.uniform(1.0, 2.0))
 
-            label = _addr_label(address, city, province)
             body = (page.content() or "").lower()
             if any(m in body for m in SEARCH_BLOCK_MARKERS):
                 logger.info("BLOCKED    %s | search engine returned a robot check", label)
-                return FetchResult(outcome=OUTCOME_BLOCKED,
-                                   reason="search engine returned a robot check")
+                return [], OUTCOME_BLOCKED, "search engine returned a robot check"
 
             raw_links  = page.evaluate(REALTOR_LINKS_JS) or []
             candidates = listing_candidates(raw_links, address, city)
@@ -765,37 +483,61 @@ class RealtorScraper:
                 # No realtor.ca listing matched → recall miss or match rejection.
                 reason = _diagnose_no_candidates(raw_links, address, city)
                 logger.info("NOT_FOUND  %s | %s", label, reason)
-                return FetchResult(outcome=OUTCOME_NOT_FOUND, reason=reason)
+                return [], OUTCOME_NOT_FOUND, reason
+            return candidates, OUTCOME_FOUND, ""
+        except Exception as exc:
+            logger.info("ERROR      %s | %s", label, exc)
+            return [], OUTCOME_BLOCKED, "exception: %s" % exc
+        finally:
+            try:
+                page.close()
+            except Exception:
+                pass
 
-            # 2) Try the candidate listings in turn. Relistings leave stale IDs
-            #    that 404, so fall through to the next until one yields a price.
-            #    A search referer makes the deep-link load look natural.
-            saw_live = False
-            for listing in candidates[:3]:
-                resp = page.goto(listing, wait_until="domcontentloaded", referer=SEARCH_HOME)
-                time.sleep(random.uniform(1.5, 2.5))
-                self._dismiss_overlays()
-                if self._is_blocked():
-                    logger.info("BLOCKED    %s | listing page hit an anti-bot challenge", label)
-                    return FetchResult(outcome=OUTCOME_BLOCKED, listing_url=listing,
-                                       reason="listing page hit an anti-bot challenge")
-                if resp is not None and resp.status >= 400:
-                    continue                      # stale relisting → next candidate
+    def fetch_price(self, address: str, city: str = "",
+                    province: str = "", listing_url: str = "") -> FetchResult:
+        """Find the property's realtor.ca listing and read its price.
 
-                saw_live = True
-                price = self._read_price()
-                if price is not None:
-                    logger.info("FOUND      %s | $%s via %s", label, int(price), listing)
-                    return FetchResult(price=price, outcome=OUTCOME_FOUND, listing_url=listing)
-                body = (page.content() or "").lower()
-                if any(m in body for m in NOT_FOUND_MARKERS):
-                    continue                      # delisted page → try next candidate
+        The listing page is read by ``scraping.listing_reader`` (realtor_extractor).
+        A stored ``listing_url`` is tried first; otherwise, or when that listing is
+        gone (relisted under a new number), the address is web-searched and the
+        matching listings are tried in turn. Never raises: any failure maps to
+        OUTCOME_BLOCKED so a single bad lookup cannot abort a batch sweep.
+        """
+        self._throttle()
+        self._fetch_count += 1
+        if self._recycle_every and self._fetch_count % self._recycle_every == 0:
+            self._recycle()
 
-            # Live listing page(s) loaded but no price parsed → unexpected layout
-            # (flag for a selector fix); if every candidate 404'd → not listed.
-            reason = ("matched listing(s) loaded but no price element matched the "
-                      "selectors (possible layout change)" if saw_live else
-                      "matched listing(s) all 404'd (stale relistings / delisted)")
+        label = _addr_label(address, city, province)
+        try:
+            reader = self._reader()
+            tried = []
+            if listing_url:
+                tried.append(listing_url)
+                result, _live = self._price_from([listing_url], reader, label)
+                if result is not None:
+                    return result
+
+            # Web-search the address (restricted to realtor.ca).
+            candidates, outcome, reason = self.find_listing_urls(address, city, province)
+            if not candidates:
+                return FetchResult(outcome=outcome, reason=reason,
+                                   listing_url=listing_url or "")
+
+            # Try the candidate listings in turn. Relistings leave stale IDs that
+            # no longer show a listing, so fall through to the next until one
+            # yields a price.
+            todo = [c for c in candidates[:3] if c not in tried]
+            result, saw_live = self._price_from(todo, reader, label)
+            if result is not None:
+                return result
+
+            # Live listing page(s) loaded but no price read → unexpected layout;
+            # if no candidate showed a listing → not listed.
+            reason = ("matched listing(s) loaded but no price was read from the page "
+                      "(possible layout change)" if saw_live else
+                      "matched listing(s) no longer show a listing (stale relistings / delisted)")
             logger.info("%s  %s | %s", "NO_PRICE " if saw_live else "NOT_FOUND", label, reason)
             return FetchResult(
                 outcome=OUTCOME_BLOCKED if saw_live else OUTCOME_NOT_FOUND,
@@ -804,13 +546,29 @@ class RealtorScraper:
             )
 
         except Exception as exc:
-            logger.info("ERROR      %s | %s", _addr_label(address, city, province), exc)
+            logger.info("ERROR      %s | %s", label, exc)
             return FetchResult(outcome=OUTCOME_BLOCKED, reason="exception: %s" % exc)
-        finally:
-            try:
-                page.close()
-            except Exception:
-                pass
+
+    def _price_from(self, urls, reader, label: str) -> tuple:
+        """Read each listing URL in turn. Returns (FetchResult or None, saw_live):
+        a FetchResult as soon as a price is read or realtor.ca blocks the browser;
+        None when every URL was gone or had no price."""
+        saw_live = False
+        for url in urls:
+            listing = reader.read(url)
+            if listing.outcome == OUTCOME_BLOCKED:
+                reason = listing.reason or "realtor.ca blocked the automated browser"
+                logger.info("BLOCKED    %s | %s", label, reason)
+                return FetchResult(outcome=OUTCOME_BLOCKED, listing_url=url, reason=reason), saw_live
+            if listing.outcome != OUTCOME_FOUND:
+                continue                          # stale relisting / delisted → next
+            saw_live = True
+            if listing.asking_price is not None:
+                found_url = listing.listing_url or url
+                logger.info("FOUND      %s | $%s via %s", label, int(listing.asking_price), found_url)
+                return FetchResult(price=listing.asking_price, outcome=OUTCOME_FOUND,
+                                   listing_url=found_url), saw_live
+        return None, saw_live
 
     def save_debug(self, path_prefix: str):
         """Write the current page's HTML and a screenshot for diagnosis."""

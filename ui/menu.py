@@ -27,6 +27,11 @@ from reporting.regulation_report import RegulationReportGenerator
 from analysis.rule_impact import portfolio_scoring, property_impacts
 from scraping.realtor_scraper import RealtorScraper, OUTCOME_FOUND, enable_diagnostics_log
 from scraping.price_comparator import compare
+
+
+def listing_reader_hint() -> str:
+    from scraping.listing_reader import INSTALL_HINT
+    return INSTALL_HINT
 from scoring.scorer import PropertyScorer
 from scoring.city_ranker import CityRanker
 from ui.rate_editor import RateEditorMixin
@@ -267,79 +272,68 @@ class PropertyMenu(RateEditorMixin, ConfigEditorMixin, CsvHandlerMixin):
     def _add_from_url(self):
         """Import a property from a pasted realtor.ca listing URL.
 
-        Parses the basic data realtor.ca reliably exposes (address, price, MLS,
-        storeys, taxes, sq ft, listing date) and saves it as an incomplete,
-        un-analyzed record. Units, unit type, and property type can't be read
-        reliably, so they're left blank for the user to complete via Edit (4).
+        v6.0.0: the page is read by the realtor_extractor module (through
+        scraping.listing_reader). Property type and units are taken from the
+        listing where it states them and the record is analysed straight away;
+        otherwise it is saved incomplete for completion via Edit (4).
         """
+        from scraping import listing_reader
         print(f"\n  ADD PROPERTY FROM REALTOR.CA URL")
         print(self.THIN_DIVIDER)
         url = input("  Paste the realtor.ca listing URL (Enter to cancel): ").strip()
         if not url:
             print("  Cancelled.")
             return
-        if "realtor.ca" not in url.lower():
-            print("  That doesn't look like a realtor.ca URL — cancelled.")
-            return
-
         try:
-            with RealtorScraper() as scraper:
-                # Warm-up: let the user clear any Akamai/CAPTCHA challenge by hand
-                # once; the persistent profile carries it (same as the price check).
-                print("\n  Opening the browser window...")
-                if scraper.open_home():
-                    input("  The browser is being challenged. In the window, solve any\n"
-                          "  CAPTCHA and accept cookies, then press Enter to continue\n"
-                          "  (or Enter anyway to try): ")
-                print("  Reading the listing...")
-                data = scraper.fetch_listing(url)
-        except Exception as exc:
-            print(f"\n  Browser error: {exc}")
-            print("  Is Playwright installed?  pip install playwright && "
-                  "python -m playwright install firefox")
+            clean, why = listing_reader.check_listing_url(url)
+        except RuntimeError as exc:
+            print(f"\n  {exc}")
+            return
+        if not clean:
+            print(f"  {why} — cancelled.")
             return
 
-        if data.outcome != OUTCOME_FOUND:
-            print(f"\n  Could not read that listing ({data.outcome}). Nothing saved.")
+        print("\n  Opening the browser window and reading the listing...")
+        print("  If realtor.ca shows a verification step, complete it in that window.")
+        listing = listing_reader.read_listing(clean)
+        if not listing.found:
+            print(f"\n  Could not read that listing ({listing.outcome}): {listing.reason}")
+            if listing.outcome == listing_reader.OUTCOME_BLOCKED:
+                print("  realtor.ca blocked the automated browser. The desktop app can import "
+                      "from pasted page source instead.")
+            print("  Nothing saved.")
             return
-        if not data.address:
-            print("\n  Couldn't parse an address from that listing. Nothing saved.")
+        if not listing.address:
+            print("\n  Couldn't read an address from that listing. Nothing saved.")
             return
-        if data.asking_price is None:
+        if listing.asking_price is None:
             print("  ⚠  No price found on the listing — saving with price 0; "
                   "edit it in later.")
 
-        city, province = _parse_city_province(data.address)
-        price          = data.asking_price or 0
-        unit_mix       = UnitMix(floors=data.floors or 1)
-        fin            = load_financing_config()  # global financing defaults
-        prop = PropertyInput(
-            address=data.address, mls_number=data.mls_number, status="active",
-            original_price=price, asking_price=price,
-            total_sq_ft=data.total_sq_ft, property_taxes=data.property_taxes or 0,
-            down_payment_pct=fin["down_payment_pct"], interest_rate=fin["interest_rate"],
-            term_years=fin["term_years"], hold_years=fin["hold_years"],
-            expense_ratio=None, lease_type="Normal", property_type=None,
-            listing_date=data.listing_date or date.today().isoformat(),
-            city=city, province=province, unit_mix=unit_mix,
-        )
-
-        record = build_partial_record(prop)
-        record["notes"] = (
-            f"⚠ Imported from realtor.ca on {date.today().isoformat()}: {data.listing_url}. "
-            f"Auto-filled price, MLS, storeys, taxes, sq ft, listing date. "
-            f"VERIFY/ADD: property type, unit count & type, lease type."
-        )
+        record, analysed = listing_reader.build_import_record(listing, self._resolver)
         self._store.save_property(record)
-        if city and province:
-            self._store.ensure_city_in_rates(city, province)
+        if listing.city and listing.province:
+            self._store.ensure_city_in_rates(listing.city, listing.province)
 
-        print(f"\n  Saved (incomplete): {_display_address(prop.address)}")
-        print(f"    Price ${price:,.0f} | MLS {data.mls_number or '—'} | "
-              f"{data.floors or '—'} storeys | {data.total_sq_ft:,.0f} sq ft | "
-              f"taxes ${data.property_taxes or 0:,.0f} | listed {prop.listing_date}")
-        print("  Complete it with Edit (option 4): add property type and unit mix, "
-              "then analysis runs automatically.")
+        print(f"\n  Saved ({'analysed' if analysed else 'incomplete'}): "
+              f"{_display_address(listing.address)}, {listing.city} {listing.province}")
+        print(f"    Price ${listing.asking_price or 0:,.0f} | MLS {listing.mls_number or '—'} | "
+              f"{listing.floors or '—'} storeys | {listing.total_sq_ft:,.0f} sq ft"
+              f"{'' if listing.sqft_posted else ' (assumed)'} | "
+              f"taxes ${listing.property_taxes or 0:,.0f} | listed {listing.listing_date}")
+        print(f"    Type {listing.property_type or '— not stated'} | "
+              f"units {listing.units or '—'}"
+              + (f" [{listing.units_confidence}]" if listing.units_confidence else ""))
+        if listing.income_summary:
+            print(f"    The listing states: {listing.income_summary}")
+        if analysed:
+            print("  Check the property type and unit mix with Edit (option 4).")
+        elif listing.property_type:
+            print("  No income analysis yet: add rent rates for the city (options 7 / 8), "
+                  "then re-analyze.")
+        else:
+            print("  Complete it with Edit (option 4): add property type and unit mix, "
+                  "then analysis runs automatically.")
 
     def _edit(self):
         props = self._sorted_props()
@@ -909,7 +903,8 @@ class PropertyMenu(RateEditorMixin, ConfigEditorMixin, CsvHandlerMixin):
                         address  = p.get("address", "")
                         city     = p.get("city") or ""
                         province = p.get("province") or ""
-                        result   = scraper.fetch_price(address, city, province)
+                        result   = scraper.fetch_price(address, city, province,
+                                                       listing_url=p.get("listing_url") or "")
                         row      = compare(p.get("asking_price"), result)
                         row.update({
                             "address":  address or "—",
@@ -927,6 +922,8 @@ class PropertyMenu(RateEditorMixin, ConfigEditorMixin, CsvHandlerMixin):
                 print(f"\n  Browser error: {exc}")
                 print("  Is Playwright installed?  pip install playwright && "
                       "python -m playwright install firefox")
+                print("  Listing pages are read by the realtor_extractor module: "
+                      + listing_reader_hint())
             else:
                 print(" done.")
         else:
