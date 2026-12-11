@@ -17,9 +17,8 @@ writes them._
   listing's price was not already a round thousand, the record's note gives the price as
   listed. The price check rounds the price it reads the same way, so a stored $675,000
   against a listed $674,900 is "same", not a $100 change.
-- **House numbers joined by a slash become a range, lower number first**:
-  "1269/1267 Main Street" → "1267-1269 Main St". A hyphen range is left as written,
-  because "301-25 King St" can mean unit 301 at number 25.
+- **House-number pairs are saved as a hyphen range, lower number first**:
+  "1269/1267 Main Street" and "1269-1267 Main Street" both become "1267-1269 Main St".
 - **Street types are saved in short form**: Street → St, Avenue → Ave, Road → Rd,
   Drive → Dr, Boulevard → Blvd, Crescent → Cres, Court → Crt, Place → Pl, Square → Sq,
   Terrace → Terr, Circle → Cir, Highway → Hwy, Parkway → Pkwy, Heights → Hts,
@@ -29,9 +28,9 @@ writes them._
   "138 King St W", as every address in the portfolio already has it. A compass point
   inside the name ("200 North Service Road") is kept.
 - **No punctuation in city names**: "St. John's" → "St Johns", "St. Marys" → "St Marys".
-  Full stops and apostrophes are dropped; hyphens and slashes become spaces
-  ("Niagara-on-the-Lake" → "Niagara on the Lake"). Where the portfolio already holds
-  the city, its stored spelling is still adopted.
+  Full stops and apostrophes are dropped. Hyphens are part of the name and are kept
+  ("Niagara-on-the-Lake"). Where the portfolio already holds the city, its stored
+  spelling is still adopted.
 
 ### Not changed
 

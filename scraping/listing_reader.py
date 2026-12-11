@@ -297,7 +297,7 @@ _STREET_TYPES = (set(_STREET_TYPE_ABBR) | {v.lower() for v in _STREET_TYPE_ABBR.
 _DIRECTION_ABBR = {"north": "N", "south": "S", "east": "E", "west": "W",
                    "northeast": "NE", "northwest": "NW", "southeast": "SE", "southwest": "SW"}
 _UNIT_MARKER_RE = re.compile(r"^(?:unit|suite|ste|apt|apartment|#\w*|\d+\w?)$", re.IGNORECASE)
-_SLASH_NUMBERS_RE = re.compile(r"^\d+[A-Za-z]?(?:/\d+[A-Za-z]?)+$")
+_NUMBER_RANGE_RE = re.compile(r"^\d+[A-Za-z]?(?:[-/]\d+[A-Za-z]?)+$")
 
 
 def _bare(word: str) -> str:
@@ -305,17 +305,22 @@ def _bare(word: str) -> str:
 
 
 def order_house_numbers(street: str) -> str:
-    """House numbers joined by a slash become a range, lower number first:
-    '1269/1267 Main St' → '1267-1269 Main St'. A fraction after the number
-    ('12 1/2 Main St') is left alone."""
-    words = re.sub(r"(\d[A-Za-z]?)\s*/\s*(?=\d)", r"\1/", str(street or "")).split()
+    """House numbers joined by a slash or a hyphen become a hyphen range with the
+    lower number first: '1269/1267 Main St' and '1269-1267 Main St' both become
+    '1267-1269 Main St'. A fraction after the number ('12 1/2 Main St') is left
+    alone."""
+    text = re.sub(r"[‐-―]", "-", str(street or ""))
+    text = re.sub(r"(\d[A-Za-z]?)\s*([-/])\s*(?=\d+[A-Za-z]?(?:[\s,/-]|$))", r"\1\2", text)
+    words = text.split()
     for i, word in enumerate(words):
-        if not _SLASH_NUMBERS_RE.match(word):
+        tail = "," if word.endswith(",") else ""
+        core = word.rstrip(",")
+        if not _NUMBER_RANGE_RE.match(core):
             continue
-        if i > 0 and words[i - 1][:1].isdigit():          # 12 1/2
+        if "/" in core and "-" not in core and i > 0 and words[i - 1][:1].isdigit():   # 12 1/2
             continue
-        parts = sorted(word.split("/"), key=lambda p: (int(re.match(r"\d+", p).group()), p))
-        words[i] = parts[0] if parts[0] == parts[-1] else f"{parts[0]}-{parts[-1]}"
+        parts = sorted(re.split(r"[-/]", core), key=lambda p: (int(re.match(r"\d+", p).group()), p))
+        words[i] = (parts[0] if parts[0] == parts[-1] else f"{parts[0]}-{parts[-1]}") + tail
     return " ".join(words)
 
 
@@ -360,8 +365,8 @@ def abbreviate_street(street: str) -> str:
 
 def tidy_street(street: str) -> str:
     """The street line as the portfolio writes addresses: ordinary capitals
-    ('161 CASEY Street' → Casey), slash house numbers as a range with the lower
-    first ('1269/1267' → '1267-1269'), and short street types and compass points
+    ('161 CASEY Street' → Casey), house-number pairs as a hyphen range with the lower
+    first ('1269/1267' or '1269-1267' → '1267-1269'), and short street types and compass points
     ('138 King STREET West' → '138 King St W')."""
     return abbreviate_street(order_house_numbers(tidy_name(street, street=True)))
 
@@ -381,10 +386,12 @@ def tidy_city(city) -> str:
     realtor.ca adds the neighbourhood to some cities — 'Kingston (East of Sir John
     A. Blvd)' — and writes 'ST. JOHN'S' where the portfolio holds 'St Johns'. The
     app keys rents, vacancy and city data on the plain city name. Full stops and
-    apostrophes are dropped; hyphens and slashes become spaces."""
+    apostrophes are dropped. Hyphens are part of the name and are kept
+    ('Niagara-on-the-Lake'); a slash becomes a space."""
     name = tidy_name(_BRACKETED_RE.sub("", str(city or "")))
-    name = re.sub(r"[-‐-―/]", " ", name)
-    name = re.sub(r"[^\w\s]", "", name)
+    name = re.sub(r"[‐-―]", "-", name).replace("/", " ")
+    name = re.sub(r"[^\w\s-]", "", name)
+    name = re.sub(r"\s*-\s*", "-", name).strip("- ")
     return " ".join(name.split())
 
 

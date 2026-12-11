@@ -309,11 +309,12 @@ class TestNameCapitals:
 
     @pytest.mark.parametrize("raw,clean", [
         ("ST. JOHN'S", "St Johns"), ("st. john's", "St Johns"), ("St. John's", "St Johns"),
-        ("NIAGARA-ON-THE-LAKE", "Niagara on the Lake"), ("niagara-on-the-lake", "Niagara on the Lake"),
+        ("NIAGARA-ON-THE-LAKE", "Niagara-on-the-Lake"), ("niagara-on-the-lake", "Niagara-on-the-Lake"),
+        ("Niagara-on-the-Lake", "Niagara-on-the-Lake"), ("Les Îles-de-la-Madeleine", "Les Îles-de-la-Madeleine"),
         ("SAULT STE. MARIE", "Sault Ste Marie"), ("THE NATION", "The Nation"),
         ("St. Marys", "St Marys"), ("St. Catharines", "St Catharines"),
         ("the nation", "The Nation"), ("HEAD OF CHEZZETCOOK", "Head of Chezzetcook"),
-        ("L'ASSOMPTION", "LAssomption"), ("TROIS-RIVIÈRES", "Trois Rivières"),
+        ("L'ASSOMPTION", "LAssomption"), ("TROIS-RIVIÈRES", "Trois-Rivières"),
         ("MCNAB/BRAESIDE", "McNab Braeside"), ("ottawa", "Ottawa"),
         ("Quinte West", "Quinte West"), ("St Marys", "St Marys"), ("McNab", "McNab"),
         ("Kingston (EAST OF SIR JOHN A. BLVD)", "Kingston"),
@@ -349,10 +350,18 @@ class TestStreetConventions:
         ("1265/1267/1269 King Road", "1265-1269 King Rd"),
         ("12A/12B Queen Avenue E", "12A-12B Queen Ave E"),
         ("12 1/2 Main Street", "12 1/2 Main St"),           # a fraction, not two numbers
-        ("249-255 Division St", "249-255 Division St"),     # a hyphen range is left as written
-        ("301-25 King St", "301-25 King St"),               # unit 301 at number 25: not reordered
+        ("249-255 Division St", "249-255 Division St"),     # already lower first
+        ("1269-1267 Main Street", "1267-1269 Main St"),     # a hyphen pair is ordered too
+        ("255-249 Division St", "249-255 Division St"),
+        ("301-25 King St", "25-301 King St"),
+        ("1269 - 1267 Main Street", "1267-1269 Main St"),
+        ("1269–1267 King Road", "1267-1269 King Rd"),       # an en dash
+        ("12B-12A Queen Ave", "12A-12B Queen Ave"),
+        ("427 Princess St & 181-177 Division St", "427 Princess St & 177-181 Division St"),
+        ("45-41 Kennedy Street, Saint John", "41-45 Kennedy St, Saint John"),
+        ("5-7 10th St", "5-7 10th St"), ("10 2nd Ave", "10 2nd Ave"),
     ])
-    def test_slash_house_numbers_become_a_range_lower_first(self, raw, clean):
+    def test_house_number_pairs_become_a_range_lower_first(self, raw, clean):
         assert lr.tidy_street(raw) == clean
 
     @pytest.mark.parametrize("raw,clean", [
