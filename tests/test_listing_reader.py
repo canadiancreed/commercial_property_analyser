@@ -235,8 +235,6 @@ class TestListingDate:
                            for sec, rows in data["details"].items()}
         listing = lr.listing_from_extract(data, TODAY)
         assert listing.listing_date == "2026-12-10" and listing.listing_date_read is False
-        note = lr.import_note(listing, False, TODAY)
-        assert "no time on REALTOR.ca shown so listing date set to the import date" in note
 
     def test_import_record_carries_the_counted_back_date(self):
         data = _extract(time_on_realtor="9 days")
@@ -413,11 +411,6 @@ class TestPriceRoundedUp:
         assert listing.asking_price == 675_000.0 and listing.price_posted == 674_900.0
         record, _ = lr.build_import_record(listing, _resolver(), TODAY)
         assert record["asking_price"] == 675_000.0
-        assert "price (listed at $674,900, rounded up to $675,000)" in record["notes"]
-
-    def test_round_price_is_not_remarked_on(self):
-        listing = lr.listing_from_extract(_extract(price=675_000), TODAY)
-        assert "rounded up" not in lr.import_note(listing, False, TODAY)
 
     def test_listing_without_a_price(self):
         listing = lr.listing_from_extract(_extract(price=None), TODAY)
@@ -717,7 +710,6 @@ class TestImportRecord:
         record, analysed = lr.build_import_record(_office_listing(), _resolver(comm_rate=None), TODAY)
         assert analysed is False
         assert not any(r["metric"] == "NOI" for r in record["results"])
-        assert "No income analysis yet" in record["notes"]
 
     def test_multi_family_units_reach_the_record(self):
         listing = _office_listing(property_type="Multi-Family", type_basis="Triplex", units=3,
@@ -733,21 +725,17 @@ class TestImportRecord:
         record, analysed = lr.build_import_record(_office_listing(asking_price=None), _resolver(), TODAY)
         assert analysed is False and record["asking_price"] == 0
 
-    def test_note_says_what_was_read_and_what_to_check(self):
-        listing = _office_listing(sqft_posted=False, total_sq_ft=DEFAULT_SQFT, floors=None,
-                                  units_summary="7 units", units_confidence="stated",
-                                  income_summary="Rent $5,762/mo from 3 units")
-        note = lr.import_note(listing, True, TODAY)
-        assert note.startswith("⚠ Imported from realtor.ca on 2026-12-10: " + URL)
-        assert "no area posted so 5,000 sq ft assumed" in note and "storeys" not in note
-        assert "Property type Office read from: Office." in note
-        assert "Units [stated]: 7 units." in note
-        assert "The listing states: Rent $5,762/mo from 3 units. Not used in the analysis" in note
-        assert "VERIFY: property type, unit count and type, lease type." in note
-
-    def test_note_asks_for_the_type_when_none_was_read(self):
-        note = lr.import_note(_office_listing(property_type=None), False, TODAY)
-        assert "No income analysis yet. VERIFY: ADD property type" in note
+    @pytest.mark.parametrize("over", [
+        {}, {"property_type": None, "type_basis": ""}, {"asking_price": None},
+        {"units_summary": "7 units", "units_confidence": "stated",
+         "income_summary": "Rent $5,762/mo from 3 units"},
+        {"sqft_posted": False, "listing_date_read": False},
+    ])
+    def test_no_note_is_written_on_an_imported_record(self, over):
+        """Notes are the owner's: an import never fills them in."""
+        record, _ = lr.build_import_record(_office_listing(**over), _resolver(), TODAY)
+        assert not record.get("notes")
+        assert not hasattr(lr, "import_note")
 
     def test_stated_rents_are_reported_but_not_applied(self):
         """Advertised rents are shown for the user to enter; the import itself still
@@ -761,35 +749,71 @@ class TestImportRecord:
 
 
 class TestAlreadyInThePortfolio:
+    """A property is already stored when the same street address is stored in the
+    same city. Nothing else decides it — not the MLS number, not the listing link."""
+
     def _listing(self, **over):
-        return _office_listing(**over)
+        base = dict(address="384 Division St", city="Kingston", province="ON")
+        base.update(over)
+        return _office_listing(**base)
 
-    def test_same_mls_number_is_found_whatever_the_formatting(self):
-        records = [{"address": "1 A St", "mls_number": "X1"},
-                   {"address": "10 Example St W", "mls_number": " 2600-0001 "}]
-        assert lr.find_existing(records, self._listing())["address"] == "10 Example St W"
+    @pytest.mark.parametrize("stored_address,stored_city", [
+        ("384 Division St", "Kingston"), ("384 Division Street", "Kingston"),
+        ("384 DIVISION STREET", "kingston"), ("384 Division St.", "Kingston"),
+        ("384 Division St, Kingston, ON", "Kingston"),
+    ])
+    def test_same_address_and_city_is_a_match(self, stored_address, stored_city):
+        records = [{"address": "1 A St", "city": "Kingston", "province": "ON"},
+                   {"address": stored_address, "city": stored_city, "province": "ON"}]
+        assert lr.find_existing(records, self._listing())["address"] == stored_address
 
-    def test_same_listing_number_in_the_stored_link(self):
-        records = [{"address": "old", "mls_number": "",
-                    "listing_url": "http://realtor.ca/real-estate/11111111/another-slug?x=1"}]
-        assert lr.find_existing(records, self._listing(mls_number=""))["address"] == "old"
+    def test_punctuation_in_the_street_or_city_does_not_hide_a_match(self):
+        records = [{"address": "89 OLeary Ave", "city": "St Johns", "province": "NL"}]
+        listing = self._listing(address="89 O'Leary Ave", city="St. John's", province="NL")
+        assert lr.find_existing(records, listing) is records[0]
 
-    def test_different_listing_is_not_a_match(self):
-        records = [{"address": "1 A St", "mls_number": "X1",
-                    "listing_url": "https://www.realtor.ca/real-estate/222/1-a-st"}]
-        assert lr.find_existing(records, self._listing()) is None
+    def test_an_inactive_record_at_the_address_still_stops_the_import(self):
+        records = [{"address": "384 Division St", "city": "Kingston", "province": "ON",
+                    "status": "inactive", "mls_number": "OLD1"}]
+        assert lr.find_existing(records, self._listing())["status"] == "inactive"
 
-    def test_blank_values_never_match(self):
-        records = [{"address": "hand entered", "mls_number": "", "listing_url": ""},
-                   {"address": "no keys"}]
-        assert lr.find_existing(records, self._listing(mls_number="", listing_url="")) is None
+    @pytest.mark.parametrize("stored", [
+        {"address": "384 Division St", "city": "Belleville", "province": "ON"},   # another city
+        {"address": "386 Division St", "city": "Kingston", "province": "ON"},     # another number
+        {"address": "384 Division St", "city": "Kingston", "province": "NS"},     # another province
+        {"address": "384 Princess St", "city": "Kingston", "province": "ON"},     # another street
+        {"address": "", "city": "Kingston", "province": "ON"},
+    ])
+    def test_a_different_property_is_not_a_match(self, stored):
+        assert lr.find_existing([stored], self._listing()) is None
+
+    def test_the_mls_number_does_not_decide_it(self):
+        """Same MLS number at another address is a different property; a different
+        MLS number at the same address is the same property."""
+        listing = self._listing(mls_number="26000001")
+        elsewhere = [{"address": "1 A St", "city": "Kingston", "province": "ON", "mls_number": "26000001"}]
+        assert lr.find_existing(elsewhere, listing) is None
+        same_place = [{"address": "384 Division St", "city": "Kingston", "province": "ON", "mls_number": "OTHER"}]
+        assert lr.find_existing(same_place, listing) is same_place[0]
+
+    def test_the_listing_link_does_not_decide_it(self):
+        listing = self._listing(listing_url=URL)
+        elsewhere = [{"address": "1 A St", "city": "Kingston", "province": "ON", "listing_url": URL}]
+        assert lr.find_existing(elsewhere, listing) is None
+        assert not hasattr(lr, "find_existing_by_url") and not hasattr(lr, "existing_match")
+
+    def test_nothing_to_compare(self):
         assert lr.find_existing([], self._listing()) is None
+        assert lr.find_existing([{"address": "384 Division St", "city": "Kingston"}],
+                                self._listing(address="")) is None
+        assert lr.find_existing([{"address": "384 Division St", "city": "Kingston"}],
+                                self._listing(city="")) is None
 
-    def test_message_names_the_stored_record(self):
-        msg = lr.already_imported_message({"address": "10 Example St W", "city": "Sampletown",
+    def test_message_flags_the_stored_record(self):
+        msg = lr.already_imported_message({"address": "384 Division St", "city": "Kingston",
                                            "mls_number": "26000001", "status": "inactive"})
-        assert "10 Example St W, Sampletown (MLS 26000001), inactive" in msg
-        assert "Nothing imported" in msg
+        assert msg.startswith("ALREADY IN THE PORTFOLIO: 384 Division St, Kingston, inactive — same address")
+        assert "Import stopped; nothing saved" in msg and "MLS" not in msg
 
 
 class TestListingUrlPersists:
@@ -802,7 +826,7 @@ class TestListingUrlPersists:
         store.save_property(record)
         reanalyze_properties(store, _resolver(), CommercialPropertyAnalyzer)
         after = store.load_properties()[0]
-        assert after["listing_url"] == URL and after["notes"] == record["notes"]
+        assert after["listing_url"] == URL and not after.get("notes")
 
     def test_hand_entered_record_has_an_empty_link(self):
         from analysis.analyzer import build_partial_record

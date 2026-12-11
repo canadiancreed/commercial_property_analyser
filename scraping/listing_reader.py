@@ -675,27 +675,38 @@ def read_listing_html(html: str, url: str = None) -> ListingData:
 
 # ── ListingData → a stored property record ───────────────────────────────────
 
-def _mls_key(value) -> str:
-    return re.sub(r"[^A-Z0-9]", "", str(value or "").upper())
-
-
-def _url_key(value) -> str:
-    """The listing number in a realtor.ca URL — the same listing whatever the slug,
-    scheme or trailing text."""
-    m = re.search(r"/(?:real-estate|immobilier)/(\d+)", str(value or ""))
-    return m.group(1) if m else ""
+def _street_keys(address) -> set:
+    """Comparison keys for a street line: written the portfolio's way, lower case,
+    punctuation dropped — '384 Division Street' and '384 DIVISION ST.' agree. A
+    stored address that carries its city ('41-45 Kennedy St, Saint John, NB') is
+    also compared on the part before the first comma."""
+    def key(text):
+        return " ".join(re.sub(r"[^\w\s-]", "", tidy_street(text).lower()).split())
+    full = key(address)
+    keys = {full} if full else set()
+    head = str(address or "").split(",")[0]
+    if "," in str(address or "") and head[:1].isdigit() and len(head.split()) >= 2:
+        keys.add(key(head))
+    return keys
 
 
 def find_existing(records, listing: ListingData):
-    """The stored record for this listing, or None: the same MLS number, or the same
-    realtor.ca listing number in its stored link. Used so that importing a listing
-    already in the portfolio does not add a second copy under a differently
-    written address."""
-    mls, url = _mls_key(listing.mls_number), _url_key(listing.listing_url)
+    """The stored record for this property, or None.
+
+    A property is the same when it has the same street address in the same city
+    (and province, where both are known) — however the two are written. The MLS
+    number and the realtor.ca listing number are NOT used: they do not identify a
+    property reliably."""
+    streets, city = _street_keys(listing.address), _city_key(listing.city)
+    if not streets or not city:
+        return None
+    prov = _province_code(listing.province)
     for record in records or []:
-        if mls and _mls_key(record.get("mls_number")) == mls:
-            return record
-        if url and _url_key(record.get("listing_url")) == url:
+        if _city_key(record.get("city")) != city:
+            continue
+        if prov and _province_code(record.get("province")) not in ("", prov):
+            continue
+        if streets & _street_keys(record.get("address")):
             return record
     return None
 
@@ -738,45 +749,10 @@ def adopt_portfolio_city(listing: ListingData, records) -> ListingData:
 
 
 def already_imported_message(record: dict) -> str:
+    """The flag shown when an import is stopped because the property is stored."""
     where = ", ".join(str(x) for x in (record.get("address"), record.get("city")) if x)
-    mls = record.get("mls_number")
-    return (f"That listing is already in the portfolio as {where}"
-            + (f" (MLS {mls})" if mls else "")
-            + f", {record.get('status') or 'active'}. Nothing imported. "
-            "Use Edit on that record to change it.")
-
-
-def import_note(listing: ListingData, analysed: bool, today: date = None) -> str:
-    """The note saved on an imported record: where it came from, what was read
-    from the listing and what still needs checking."""
-    today = today or date.today()
-    read = ["price", "MLS number"]
-    if listing.price_posted and listing.asking_price and listing.price_posted != listing.asking_price:
-        read[0] = f"price (listed at ${listing.price_posted:,.0f}, rounded up to ${listing.asking_price:,.0f})"
-    if listing.property_taxes:
-        read.append("taxes")
-    read.append("sq ft" if listing.sqft_posted else f"no area posted so {DEFAULT_SQFT:,.0f} sq ft assumed")
-    if listing.floors:
-        read.append("storeys")
-    read.append("listing date" if listing.listing_date_read
-                else "no time on REALTOR.ca shown so listing date set to the import date")
-    parts = [f"⚠ Imported from realtor.ca on {today.isoformat()}: {listing.listing_url}.",
-             "Read from the listing: " + ", ".join(read) + "."]
-    if listing.property_type:
-        parts.append(f"Property type {listing.property_type} read from: {listing.type_basis}.")
-    if listing.units_summary:
-        conf = f" [{listing.units_confidence}]" if listing.units_confidence else ""
-        parts.append(f"Units{conf}: {listing.units_summary}.")
-    if listing.income_summary:
-        parts.append(f"The listing states: {listing.income_summary}. Not used in the analysis; "
-                     "enter it on Edit to use it.")
-    verify = ["lease type"]
-    verify.insert(0, "property type" if listing.property_type else "ADD property type")
-    verify.insert(1, "unit count and type")
-    parts.append(("Analysed with these values. " if analysed
-                  else "No income analysis yet. ")
-                 + "VERIFY: " + ", ".join(verify) + ".")
-    return " ".join(parts)
+    return (f"ALREADY IN THE PORTFOLIO: {where}, {record.get('status') or 'active'} — "
+            "same address. Import stopped; nothing saved. Use Edit on that record to change it.")
 
 
 def build_import_record(listing: ListingData, resolver=None, today: date = None) -> tuple:
@@ -819,6 +795,5 @@ def build_import_record(listing: ListingData, resolver=None, today: date = None)
             record = None                      # incomplete data for a full analysis
     if record is None:
         record = build_partial_record(prop)
-    record["listing_url"] = listing.listing_url
-    record["notes"] = import_note(listing, analysed, today)
+    record["listing_url"] = listing.listing_url      # no note is written: notes are the owner's
     return record, analysed

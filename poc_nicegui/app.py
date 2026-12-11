@@ -517,12 +517,14 @@ async def open_report(idx: int):
             ui.notify("That property is no longer in the list.", type="warning"); refresh_portfolio(); return
         load_for_edit(i)
 
-    def _delete():
+    async def _delete():
         i = _current_index()
         if i is None:
             dialog.close(); ui.notify("That property is no longer in the list.", type="warning")
             refresh_portfolio(); return
-        confirm_delete(i, dialog)
+        # confirm_delete is a coroutine: it must be awaited, or the confirmation never
+        # opens and the button does nothing (broken from 4.11.1 to 6.0.3).
+        await confirm_delete(i, dialog)
 
     with ui.dialog() as dialog, ui.card().classes("w-[92vw] max-w-[1200px] h-[88vh] p-0 flex flex-col"):
         with ui.row().classes("w-full items-center justify-between px-4 py-2 bg-slate-900 text-white"):
@@ -987,8 +989,8 @@ def _import_listing(listing):
         why = listing.reason or listing.outcome
         return None, False, f"Could not read that listing: {why} Nothing saved."
     stored = store.load_properties()
-    duplicate = listing_reader.find_existing(stored, listing)
-    if duplicate is not None:
+    duplicate = listing_reader.find_existing(stored, listing)   # same address, same city
+    if duplicate is not None:                      # already stored: stop and flag
         return None, False, listing_reader.already_imported_message(duplicate)
     listing_reader.adopt_portfolio_city(listing, stored)   # "St. John's" → the stored "St Johns"
     record, analysed = listing_reader.build_import_record(listing, resolver)
