@@ -340,3 +340,60 @@ class TestMarketSignalConfidence:
         with open("scoring/scorer.py", encoding="utf-8") as f:
             src = f.read()
         assert not re.search(r"appetite|\bbias\b|preference", src, re.IGNORECASE)
+
+
+# ── Construction-viability penalty ──────────────────────────────────────────────
+
+class TestConstructionPenalty:
+    """A property that needs construction is discounted by the share of TOTAL
+    project cost that is construction (config-driven, capped): needing work to
+    reach the income a turnkey building already produces makes it less of a
+    viable business today, and stops leverage from flattering a development-style
+    deal into an income-property score. No construction => no penalty."""
+
+    def test_no_construction_no_penalty(self, make_store):
+        scorer = PropertyScorer(make_store())
+        rec = _scored_record()
+        rec["construction_cost"] = 0
+        res = scorer.score_property(rec)
+        assert res["construction_share"] == 0.0
+        assert res["construction_multiplier"] == 1.0
+        # No construction, no confidence/market adjustment => score is the raw score.
+        assert res["score"] == res["raw_score"]
+
+    def test_construction_share_is_fraction_of_total_cost(self, make_store):
+        scorer = PropertyScorer(make_store())
+        rec = _scored_record()                # asking_price 500_000
+        rec["construction_cost"] = 500_000    # share = 500k / 1,000,000 total = 0.5
+        res = scorer.score_property(rec)
+        assert res["construction_share"] == pytest.approx(0.5)
+
+    def test_construction_reduces_score_by_config_haircut(self, make_store):
+        scorer = PropertyScorer(make_store())
+        base = scorer.score_property(_scored_record())        # no construction
+        rec = _scored_record()
+        rec["construction_cost"] = 500_000                    # share 0.5
+        res = scorer.score_property(rec)
+
+        cfg = load_underwriting_config()
+        expected_hc = min(cfg["construction_penalty_max_haircut"],
+                          cfg["construction_penalty_weight"] * 0.5)
+        assert res["construction_multiplier"] == pytest.approx(1.0 - expected_hc, abs=1e-6)
+        assert res["score"] < base["score"]
+        assert res["score"] == pytest.approx(base["raw_score"] * (1.0 - expected_hc), abs=0.15)
+
+    def test_penalty_is_capped(self, make_store):
+        scorer = PropertyScorer(make_store())
+        rec = _scored_record()
+        rec["asking_price"] = 100_000
+        rec["construction_cost"] = 9_900_000                  # share 0.99, well past the cap
+        res = scorer.score_property(rec)
+        cfg = load_underwriting_config()
+        assert res["construction_multiplier"] == pytest.approx(
+            1.0 - cfg["construction_penalty_max_haircut"], abs=1e-6)
+
+    def test_heavier_construction_scores_lower(self, make_store):
+        scorer = PropertyScorer(make_store())
+        light = _scored_record(); light["construction_cost"] = 100_000
+        heavy = _scored_record(); heavy["construction_cost"] = 1_000_000
+        assert scorer.score_property(heavy)["score"] < scorer.score_property(light)["score"]

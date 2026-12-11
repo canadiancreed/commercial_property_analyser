@@ -63,8 +63,16 @@ class MortgageCalculator:
                  interest_rate: float, term_years: int, hold_years: int,
                  construction_cost: float = 0.0, province: str = "ON"):
         self._construction_cost = construction_cost or 0
-        self.down_payment = asking_price * down_payment_pct
-        self.loan_amount  = asking_price - self.down_payment
+        # Construction is financed as part of the mortgage — it is never paid in
+        # cash. Real construction/development lending is sized on TOTAL project
+        # cost (Loan-to-Cost): the borrower contributes down_payment_pct of the
+        # WHOLE budget as equity and finances the rest, rather than putting the
+        # full build cost in out of pocket. So both the down payment and the loan
+        # are computed on asking_price + construction. With no construction this
+        # reduces to the ordinary purchase case, unchanged.
+        self.total_project_cost = asking_price + self._construction_cost
+        self.down_payment = self.total_project_cost * down_payment_pct
+        self.loan_amount  = self.total_project_cost - self.down_payment
         self.compounding  = compounding_for_province(province)
 
         n_payments = term_years * 12
@@ -83,8 +91,12 @@ class MortgageCalculator:
             ReportRow("Down Payment",    f"${self.down_payment:,.2f}",    "INFO"),
         ]
         if self._construction_cost:
-            rows.append(ReportRow("Construction Cost", f"${self._construction_cost:,.2f}", "INFO"))
-            rows.append(ReportRow("Total Cash In",     f"${self.down_payment + self._construction_cost:,.2f}", "INFO"))
+            # Construction is rolled into the loan, so the cash actually required
+            # in the deal is just the down payment (already sized on total cost
+            # above). Show the financed build cost and the total project cost for
+            # context — the equity needed at close is the "Down Payment" row.
+            rows.append(ReportRow("Construction Cost",  f"${self._construction_cost:,.2f}", "INFO"))
+            rows.append(ReportRow("Total Project Cost", f"${self.total_project_cost:,.2f}", "INFO"))
         rows += [
             ReportRow("Monthly Payment", f"${self.monthly_payment:,.2f}", "INFO"),
             ReportRow("Annual Debt Svc", f"${self.annual_mortgage:,.2f}", "INFO"),

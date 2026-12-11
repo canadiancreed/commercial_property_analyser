@@ -269,7 +269,6 @@ class CommercialPropertyAnalyzer:
                                         noi_growth_rate=noi_growth_rate)
             self.cashflow = CashFlowMetrics(
                 self.income.est_noi, self.mortgage.annual_mortgage, self.mortgage.down_payment,
-                prop.construction_cost or 0
             )
             _underwriting = load_underwriting_config()
             _screener     = load_screener_config()
@@ -338,7 +337,7 @@ class CommercialPropertyAnalyzer:
                 )
                 self.select_cashflow = CashFlowMetrics(
                     self.income.est_noi, self.select_mortgage.annual_mortgage,
-                    self.select_mortgage.down_payment, prop.construction_cost or 0)
+                    self.select_mortgage.down_payment)
                 self.select_debt = DebtMetrics(
                     self.income.est_noi, prop.expense_ratio_applied,
                     self.select_mortgage.annual_mortgage, annual_rent,

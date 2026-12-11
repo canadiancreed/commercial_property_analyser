@@ -6,6 +6,55 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [5.12.0] — 2026-12-10
+
+_Construction is financed into the mortgage, and a listing that needs construction is marked down._
+
+### Changed
+
+- **Construction is financed loan-to-cost, never paid in cash** (owner directive of
+  2026-07-18). The down payment and the loan are both sized on total project cost
+  (asking + construction). Cash invested is the down payment only; the build is carried by
+  the larger loan. Previously the loan was sized on the asking price and the whole build
+  was treated as cash, which overstated DSCR and cash flow and understated CoCR and IRR.
+- **"Loan to Value" is loan ÷ total project cost**, so it still equals 1 − down payment %.
+- The Mortgage section shows **Total Project Cost** in place of "Total Cash In".
+- The CMHC MLI Select pass is sized the same way.
+
+### Added
+
+- **Construction-viability haircut on the score.** The score is multiplied by
+  `1 − min(construction_penalty_max_haircut, construction_penalty_weight × construction ÷
+  (asking + construction))`: at the shipped weight of 1.0, discounted by exactly
+  construction's share of the project, capped at 75%. A building that needs work to reach
+  normal income is less of a viable business as it stands, and financing the build would
+  otherwise flatter its CoCR and IRR. Both settings are in the `underwriting` document.
+  Score results carry `construction_share` and `construction_multiplier`.
+- **Schema v9:** adds the two settings to existing databases and, when any listing has a
+  construction cost, flags the one-time re-analysis on next start. The database is backed
+  up first, as for every upgrade.
+
+### Effect on existing listings
+
+Measured on a copy of the live database, previous code against this version:
+
+- The 991 listings with no construction cost are identical.
+- All 61 listings with a construction cost score lower (33 of them active). Of the 60
+  that score, 38 drop a band and 13 leave the 75+ band (7 of those active).
+- Example: 59 Main St, Penetanguishene ($1.3M + $1.5M construction): DSCR 2.37 → 1.10,
+  CoCR 5.60% → 2.26%, score 67.6 → 21.0.
+
+### Notes
+
+- Written in July 2026 against the pre-v5 code and never committed; ported here onto the
+  current settings store and the two-axis scoring. The market-signal multiplier stays off
+  the quality score; the covenant cap is still applied last.
+- Not changed: exit value, the per-type financing panel (max loan by LTV / DSCR, price per
+  door) and the financing route chosen for a listing remain based on the purchase price.
+- The two settings have no editor in the desktop app yet.
+
+---
+
 ## [5.11.1] — 2026-12-10
 
 _Four fixes that were written earlier and never merged, brought onto the current code._

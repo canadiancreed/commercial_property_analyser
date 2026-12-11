@@ -176,7 +176,7 @@ class TestMortgageCalculator:
         rows = m.rows()
         metrics = [r.metric for r in rows]
         assert "Construction Cost" in metrics
-        assert "Total Cash In" in metrics
+        assert "Total Project Cost" in metrics
 
     def test_rows_without_construction(self):
         m = self._calc()
@@ -204,11 +204,16 @@ class TestMortgageCalculator:
         for row in m.rows():
             assert isinstance(row, ReportRow)
 
-    def test_total_cash_in_value(self):
+    def test_construction_is_financed_into_loan(self):
+        # Construction is rolled into the mortgage (Loan-to-Cost), not paid in
+        # cash. Total project cost = 500k + 20k = 520k; equity = 25% of that;
+        # the loan carries the remainder, so it exceeds the bare purchase loan.
         m = MortgageCalculator(500_000, 0.25, 0.05, 25, 10, construction_cost=20_000, province="ON")
+        assert m.total_project_cost == pytest.approx(520_000)
+        assert m.down_payment == pytest.approx(130_000)      # 520k * 0.25
+        assert m.loan_amount  == pytest.approx(390_000)      # 520k - 130k
         rows = {r.metric: r for r in m.rows()}
-        expected = m.down_payment + 20_000
-        assert f"${expected:,.2f}" in rows["Total Cash In"].value
+        assert f"${520_000:,.2f}" in rows["Total Project Cost"].value
 
     def test_default_province_is_canadian(self):
         # Default province "ON" means semi-annual by default

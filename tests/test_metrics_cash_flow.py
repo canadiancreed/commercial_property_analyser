@@ -7,9 +7,13 @@ class TestCashFlowMetrics:
         m = CashFlowMetrics(36_000, 24_000, 100_000)
         assert m.cash_invested == pytest.approx(100_000)
 
-    def test_cash_invested_with_construction(self):
-        m = CashFlowMetrics(36_000, 24_000, 100_000, construction_cost=20_000)
-        assert m.cash_invested == pytest.approx(120_000)
+    def test_cash_invested_is_equity_only(self):
+        # Construction is financed into the mortgage upstream (equity is sized on
+        # total project cost by MortgageCalculator), so CashFlowMetrics treats the
+        # down payment passed in as the whole cash basis — it must not add the
+        # build cost again on top.
+        m = CashFlowMetrics(36_000, 24_000, 132_500)
+        assert m.cash_invested == pytest.approx(132_500)
 
     def test_annual_cash_flow(self):
         m = CashFlowMetrics(36_000, 24_000, 100_000)
