@@ -6,6 +6,33 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [6.0.4] — 2026-12-11
+
+_An import stops and flags a property that is already stored, and writes no notes._
+
+### Changed
+
+- **A property already in the portfolio stops the import and is flagged.** A property
+  is the same when the same street address is stored in the same city, however the two
+  are written ("384 Division Street" and "384 DIVISION ST." agree). The MLS number and
+  the realtor.ca listing number are no longer used to decide it. The message begins
+  "ALREADY IN THE PORTFOLIO" and names the stored record and its status.
+- **No automatic notes.** An imported record's Notes field is left empty; the import
+  no longer writes "Imported from realtor.ca on …" there. Notes are only what is typed
+  into them.
+
+### Fixed
+
+- **The Delete button on a property's report did nothing** (desktop app, from 4.11.1).
+  Its handler started the confirmation dialog without waiting for it, so the dialog
+  never opened. It now opens, and confirming deletes the property.
+
+### Not changed
+
+- Records already stored are not rewritten.
+
+---
+
 ## [6.0.3] — 2026-12-11
 
 _"Add from a realtor.ca URL" saves prices, addresses and cities the way the portfolio

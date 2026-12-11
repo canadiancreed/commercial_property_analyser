@@ -307,8 +307,8 @@ class PropertyMenu(RateEditorMixin, ConfigEditorMixin, CsvHandlerMixin):
             print("\n  Couldn't read an address from that listing. Nothing saved.")
             return
         stored = self._store.load_properties()
-        duplicate = listing_reader.find_existing(stored, listing)
-        if duplicate is not None:
+        duplicate = listing_reader.find_existing(stored, listing)   # same address, same city
+        if duplicate is not None:                  # already stored: stop and flag
             print("\n  " + listing_reader.already_imported_message(duplicate))
             return
         listing_reader.adopt_portfolio_city(listing, stored)   # "St. John's" → the stored "St Johns"
