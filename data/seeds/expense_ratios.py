@@ -15,22 +15,24 @@ EXPENSE_RATIOS = {
         "Operating-expense ratios, as a fraction of Effective Gross Income. Every listing "
         "uses the ratio for its property type, looked up each time it is analysed - change "
         "a value here and every listing of that type follows on the next analysis. "
-        "'nnn' applies to a commercial listing tagged NNN (never to Multi-Family or "
-        "Residential: residential costs cannot be passed to tenants). 'untyped' applies to "
+        "'nnn' applies to a commercial listing tagged NNN that has its own rent, which is "
+        "taken as net; a tagged listing priced at the city average (a gross rent) uses its "
+        "type ratio. Never to Multi-Family or Residential: residential costs cannot be "
+        "passed to tenants. 'untyped' applies to "
         "a listing saved before a type is chosen. Mixed-Use is computed per component: its "
         "residential part uses by_type.residential, its commercial part uses the screener "
-        "document's mixed_use_commercial_gross_expense_ratio (or 'nnn' when tagged NNN). "
+        "document's mixed_use_commercial_gross_expense_ratio (or 'nnn' when tagged NNN with its own commercial rent). "
         "'ranges' are the [low, high] bounds outside which the report warns that a ratio "
         "is unusual for the type."
     ),
     "by_type": {
-        "office":        0.42,
+        "office":        0.46,
         "retail":        0.38,
-        "industrial":    0.33,
-        "retail-office": 0.41,
-        "multi-family":  0.45,
+        "industrial":    0.27,
+        "retail-office": 0.42,
+        "multi-family":  0.40,
         "residential":   0.40,
-        "hotel":         0.63,
+        "hotel":         0.65,
     },
     "nnn":     0.08,
     "untyped": 0.40,

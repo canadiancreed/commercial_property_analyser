@@ -81,6 +81,9 @@ class PropertyInput:
     vacancy_rate:              Optional[float] = None  # None = resolve from property type
     commercial_rent_user_entered:  bool        = False
     residential_rent_user_entered: bool        = False
+    # True when ``annual_rent`` is a direct total typed by the user, so it survives
+    # re-analysis instead of being replaced by the city market rate.
+    annual_rent_user_entered:      bool        = False
     # Optional commercial-tenant lease expiry (mixed-use / commercial). Passthrough
     # only — populated from listing data if present, never fetched externally. When
     # absent the card renders "unknown ⚠" (an unknown single-tenant term is itself a
@@ -90,6 +93,18 @@ class PropertyInput:
     @property
     def rent_manually_entered(self) -> bool:
         return self.commercial_rent_user_entered or self.residential_rent_user_entered
+
+    @property
+    def has_own_commercial_rent(self) -> bool:
+        """True when the listing states its own commercial rent rather than using the
+        city average. On a listing tagged NNN that rent is taken as net, which is what
+        makes the NNN expense ratio apply. A direct total on a Mixed-Use building does
+        not count: it can't be split, and its residential share is never NNN."""
+        if self.commercial_rent_user_entered:
+            return bool(self.commercial_rent or self.annual_rent)
+        return bool(self.annual_rent_user_entered and self.annual_rent
+                    and (self.property_type or "").strip().lower()
+                    not in ("mixed-use", "mixed_use"))
 
     # ── Operating-expense ratio (v5.11.0) ────────────────────────────────────
     # ``expense_ratio`` is the per-listing OVERRIDE only — None for almost every
@@ -102,7 +117,8 @@ class PropertyInput:
     # guard; mixed-use handles its components in MixedUseComponents.)
     def _expense_ratio_resolution(self):
         from analysis import expense_ratio_config   # lazy: models must not import analysis at load
-        return expense_ratio_config.resolve(self.property_type, self.lease_type, self.expense_ratio)
+        return expense_ratio_config.resolve(self.property_type, self.lease_type,
+                                            self.expense_ratio, self.has_own_commercial_rent)
 
     @property
     def expense_ratio_applied(self) -> float:

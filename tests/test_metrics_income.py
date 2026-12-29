@@ -60,19 +60,19 @@ class TestIncomeMetrics:
 
     def test_expense_grade_nnn_within_range(self):
         # NNN range 4–15%; 0.08 is within range → GOOD
-        prop = _make_prop(lease_type="NNN", expense_ratio=0.08)
+        prop = _make_prop(lease_type="NNN", commercial_rent=60_000, commercial_rent_user_entered=True, expense_ratio=0.08)
         assert IncomeMetrics(prop, 60_000, [])._expense_grade() == "GOOD"
 
     def test_expense_grade_nnn_below_range(self):
         # NNN range 4–15%; 0.02 is below range → WARNING Low
-        prop = _make_prop(lease_type="NNN", expense_ratio=0.02)
+        prop = _make_prop(lease_type="NNN", commercial_rent=60_000, commercial_rent_user_entered=True, expense_ratio=0.02)
         grade = IncomeMetrics(prop, 60_000, [])._expense_grade()
         assert "WARNING" in grade
         assert "Low" in grade
 
     def test_expense_grade_nnn_above_range(self):
         # NNN range 4–15%; 0.30 is above range → WARNING High
-        prop = _make_prop(lease_type="NNN", expense_ratio=0.30)
+        prop = _make_prop(lease_type="NNN", commercial_rent=60_000, commercial_rent_user_entered=True, expense_ratio=0.30)
         grade = IncomeMetrics(prop, 60_000, [])._expense_grade()
         assert "WARNING" in grade
         assert "High" in grade
@@ -128,7 +128,7 @@ class TestIncomeMetrics:
         assert "32" in grade and "50" in grade
 
     def test_oer_grade_nnn_good(self):
-        prop = _make_prop(lease_type="NNN", expense_ratio=0.10)
+        prop = _make_prop(lease_type="NNN", commercial_rent=60_000, commercial_rent_user_entered=True, expense_ratio=0.10)
         m = IncomeMetrics(prop, 60_000, [])
         assert m._oer_grade() == "GOOD"
 

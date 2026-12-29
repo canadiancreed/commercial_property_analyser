@@ -73,6 +73,7 @@ def build_partial_record(prop: PropertyInput, existing: dict = None) -> dict:
         "residential_rent":     prop.residential_rent or 0.0,
         "commercial_rent_user_entered":  prop.commercial_rent_user_entered,
         "residential_rent_user_entered": prop.residential_rent_user_entered,
+        "annual_rent_user_entered":      prop.annual_rent_user_entered,
         "rent_breakdown":   [],
         "unit_mix":         {
             "bachelor":  prop.unit_mix.bachelor  if prop.unit_mix else 0,
@@ -107,6 +108,7 @@ def build_partial_record(prop: PropertyInput, existing: dict = None) -> dict:
         "income_size_band":    None,
         "confidence_multiplier": None,
         "verified_income_pct": None,
+        "dscr":                None,
         "results":          [],
     }
 
@@ -242,6 +244,8 @@ class CommercialPropertyAnalyzer:
                     res_ratio=expense_ratio_config.residential_component_ratio(),
                     majority_threshold=_sc["commercial_majority_threshold"],
                     commercial_lease_expiry=prop.commercial_lease_expiry,
+                    own_comm_rent=prop.has_own_commercial_rent,
+                    override=prop.expense_ratio,
                 )
                 self.income  = IncomeMetrics(prop, annual_rent, breakdown, rollup=self.mixed_use,
                                              vacancy_resolution=res_vac)
@@ -418,7 +422,9 @@ class CommercialPropertyAnalyzer:
         _results = [row.to_dict() for row in self.report() if row.grade != ""]
         _select_results, _select_robustness = self._select_record(_results)
         _mixed = getattr(self, "mixed_use", None)
-        if _mixed is not None:
+        if _mixed is not None and _mixed.overridden:
+            _er_applied, _er_source = p.expense_ratio, "override"
+        elif _mixed is not None:
             # Mixed-use has no single ratio: report the blend of its components.
             _er_applied, _er_source = _mixed.blended_expense_ratio, "mixed-use components (blended)"
         elif (p.property_type or "").strip().lower() in ("mixed-use", "mixed_use"):
@@ -465,6 +471,9 @@ class CommercialPropertyAnalyzer:
             "residential_rent":     self._res_rent  if self._res_rent  else 0.0,
             "commercial_rent_user_entered":  p.commercial_rent_user_entered,
             "residential_rent_user_entered": p.residential_rent_user_entered,
+            # A typed direct total: re-analysis reads it back as the rent (see
+            # record_to_prop) rather than falling through to the city market rate.
+            "annual_rent_user_entered":      p.annual_rent_user_entered,
             "rent_breakdown":   self.income.rent_breakdown if self.income else [],
             "unit_mix":         {
                 "bachelor":  p.unit_mix.bachelor  if p.unit_mix else 0,
@@ -506,6 +515,9 @@ class CommercialPropertyAnalyzer:
             "verified_income_pct": (
                 self.income_confidence.verified_income_pct if self.income_confidence else None
             ),
+            # Unrounded DSCR for the cover warning (the displayed row is rounded, so
+            # 1.197 reads "1.20"). None = can't be calculated (no debt / no income).
+            "dscr": (self.debt.dscr if self.debt and self.mortgage.annual_mortgage else None),
             # Fix 6: the 0-100 financing-robustness sub-score, stored top-level so
             # the scorer reads a clean numeric (the displayed row carries a rich
             # human-readable string that would not parse as a metric value).

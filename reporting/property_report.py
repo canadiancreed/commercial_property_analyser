@@ -242,6 +242,20 @@ class PropertyReportGenerator:
   .score-grade.fair      {{ background: #fef3cd; color: var(--amber); }}
   .score-grade.poor      {{ background: #f8d7da; color: var(--red); }}
   .score-grade.none      {{ background: var(--cream); color: var(--muted); }}
+  .cover-warning {{
+    margin-top: 0.6rem;
+    padding: 0.35rem 0.6rem;
+    border-left: 3px solid var(--amber);
+    background: #fef3cd;
+    color: #7a4d0c;
+    font-size: 12px;
+  }}
+  .cover-warning.uncovered {{
+    border-left-color: var(--red);
+    background: #f8d7da;
+    color: var(--red);
+  }}
+  .cover-price {{ color: var(--ink); }}
   .score-pending {{
     font-family: var(--mono);
     font-size: 8.5px;
@@ -603,21 +617,22 @@ function scoreGradeLabel(s) {{
   if (s >= 35) return ['fair', 'Fair'];
   return ['poor', 'Weak'];
 }}
-function metricClass(metric, value) {{
+function metricClass(metric, value, ramps) {{
   if (value === null || value === undefined) return 'info';
-  // Colours track the PROPERTY scoring ramps (json/score_weights.json thresholds):
-  // green at/above the ramp ceiling ("strong"), red below the floor ("failing"),
-  // amber on the ramp between. A green here means the engine also rewards it —
-  // previously the card could show green where the engine scored a metric mid-ramp.
-  if (metric === 'cap_rate') return value >= 9   ? 'good' : value >= 3   ? 'fair' : 'poor';  // [3,9]
-  if (metric === 'coc')      return value >= 15  ? 'good' : value >= -10 ? 'fair' : 'poor';  // [-10,15]
-  if (metric === 'dscr')     return value >= 2.0 ? 'good' : value >= 0.8 ? 'fair' : 'poor';  // [0.8,2.0]
-  if (metric === 'irr')      return value >= 18  ? 'good' : value >= 0   ? 'fair' : 'poor';  // [0,18]
-  if (metric === 'em')       return value >= 3.0 ? 'good' : value >= 1.0 ? 'fair' : 'poor';  // [1,3]
-  // Cash flow is SCORED as % of price on [-6,8] (Fix 2); colour the displayed
-  // dollar figure by that same relative ramp, not an absolute-dollar cutoff.
-  if (metric === 'cf_pct')   return value >= 8   ? 'good' : value >= -6  ? 'fair' : 'poor';  // [-6,8]%
-  return 'info';
+  // Colours use the ramps this listing was actually scored on (Settings; the Cap Rate
+  // ramp is the property type's own): green at/above the ceiling, red below the floor,
+  // amber between. Cash flow is coloured as % of price, the way its ramp is defined.
+  const ramp = (ramps || {{}})[metric];
+  if (!ramp) return 'info';
+  return value >= ramp[1] ? 'good' : value >= ramp[0] ? 'fair' : 'poor';
+}}
+// Mortgage-cover warning: red below 1.00, amber below 1.20. Never part of the score.
+function coverHtml(p) {{
+  const w = p.dscr_warning;
+  if (!w) return '';
+  const price = w.price
+    ? ` <span class="cover-price">Reaches ${{w.target.toFixed(2)}} at about $${{w.price.toLocaleString('en-CA')}} on the same loan terms.</span>` : '';
+  return `<div class="cover-warning ${{w.level}}" title="A warning only. It does not change the score.">⚠ ${{w.text}}.${{price}}</div>`;
 }}
 function gradeFromLabel(label) {{
   const l = (label || '').toLowerCase();
@@ -642,27 +657,27 @@ function renderCard(p) {{
     <div class="metrics-row">
       <div class="metric-chip">
         <span class="m-label">Cap Rate</span>
-        <span class="m-value ${{metricClass('cap_rate', p.cap_rate)}}">${{fmt(p.cap_rate)}}%</span>
+        <span class="m-value ${{metricClass('cap_rate', p.cap_rate, p.ramps)}}">${{fmt(p.cap_rate)}}%</span>
       </div>
       <div class="metric-chip">
         <span class="m-label">CoCR</span>
-        <span class="m-value ${{metricClass('coc', p.coc)}}">${{fmt(p.coc)}}%</span>
+        <span class="m-value ${{metricClass('coc', p.coc, p.ramps)}}">${{fmt(p.coc)}}%</span>
       </div>
       <div class="metric-chip">
         <span class="m-label">DSCR</span>
-        <span class="m-value ${{metricClass('dscr', p.dscr)}}">${{fmt(p.dscr)}}</span>
+        <span class="m-value ${{metricClass('dscr', p.dscr, p.ramps)}}">${{fmt(p.dscr)}}</span>
       </div>
       <div class="metric-chip">
         <span class="m-label">IRR</span>
-        <span class="m-value ${{metricClass('irr', p.irr)}}">${{fmt(p.irr)}}%</span>
+        <span class="m-value ${{metricClass('irr', p.irr, p.ramps)}}">${{fmt(p.irr)}}%</span>
       </div>
       <div class="metric-chip">
         <span class="m-label">Equity ×</span>
-        <span class="m-value ${{metricClass('em', p.em)}}">${{fmt(p.em)}}x</span>
+        <span class="m-value ${{metricClass('em', p.em, p.ramps)}}">${{fmt(p.em)}}x</span>
       </div>
       <div class="metric-chip">
         <span class="m-label">Annual CF</span>
-        <span class="m-value ${{metricClass('cf_pct', p.asking ? p.cf_annual / p.asking * 100 : null)}}">${{fmtMoney(p.cf_annual)}}</span>
+        <span class="m-value ${{metricClass('cf_pct', p.asking ? p.cf_annual / p.asking * 100 : null, p.ramps)}}">${{fmtMoney(p.cf_annual)}}</span>
       </div>
       ${{p.price_drop > 0 ? `<div class="metric-chip">
         <span class="m-label">Price Drop</span>
@@ -694,6 +709,7 @@ function renderCard(p) {{
         <span>${{p.dom > 0 ? p.dom + ' days listed' : ''}}</span>
       </div>
       ${{metricsHtml}}
+      ${{coverHtml(p)}}
     </div>
     <div class="card-right">
       <div>

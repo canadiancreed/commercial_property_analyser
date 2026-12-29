@@ -23,7 +23,7 @@ _REQUIRED_KEYS = ("noi_growth_default", "exit_cap_spread_bps", "inflation_rate",
                   "amplifier_engage_min_signals", "low_income_conf_always_engages_amplifier",
                   "liquidity_distance_reference_km", "liquidity_population_reference",
                   "liquidity_weight_distance", "liquidity_weight_population",
-                  "liquidity_weight_growth",
+                  "liquidity_weight_growth", "liquidity_growth_steps",
                   "liquidity_liquid_threshold", "liquidity_thin_threshold")
 
 _store = None

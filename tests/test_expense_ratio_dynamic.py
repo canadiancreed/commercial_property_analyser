@@ -117,7 +117,7 @@ class TestResolver:
         assert erc.resolve("  hOTEL ").rate == erc.resolve("Hotel").rate
 
     def test_nnn_replaces_the_type_ratio_on_commercial(self):
-        r = erc.resolve("Retail", "NNN")
+        r = erc.resolve("Retail", "NNN", own_rent=True)
         assert (r.rate, r.source) == (erc.load_expense_ratio_config()["nnn"], "nnn")
 
     @pytest.mark.parametrize("ptype", ["Multi-Family", "Residential"])
@@ -139,7 +139,7 @@ class TestResolver:
 
     def test_range_follows_the_same_rules(self):
         cfg = erc.load_expense_ratio_config()
-        assert erc.range_for("Office", "NNN") == tuple(cfg["ranges"]["nnn"])
+        assert erc.range_for("Office", "NNN", own_rent=True) == tuple(cfg["ranges"]["nnn"])
         assert erc.range_for("Multi-Family", "NNN") == tuple(cfg["ranges"]["multi-family"])
         assert erc.range_for(None) is None
 
@@ -188,7 +188,7 @@ class TestRecordIsNotFrozen:
         assert after["expense_ratio"] is None
         assert after["expense_ratio_applied"] == 0.50
         # EGI = 80,000 x (1 - 0.05) = 76,000; NOI = EGI x (1 - ratio)
-        assert _noi(before) == pytest.approx(76_000 * (1 - 0.42), abs=0.01)
+        assert _noi(before) == pytest.approx(76_000 * (1 - 0.46), abs=0.01)
         assert _noi(after) == pytest.approx(76_000 * 0.50, abs=0.01)
 
     def test_changing_it_back_restores_the_record(self, store):
@@ -196,7 +196,7 @@ class TestRecordIsNotFrozen:
         original = _noi(store.load_properties()[0])
         _set_type_ratio("office", 0.50)
         reanalyze_properties(store, _resolver(), CommercialPropertyAnalyzer)
-        _set_type_ratio("office", 0.42)
+        _set_type_ratio("office", 0.46)
         reanalyze_properties(store, _resolver(), CommercialPropertyAnalyzer)
         assert _noi(store.load_properties()[0]) == pytest.approx(original, abs=0.01)
 
@@ -237,7 +237,7 @@ class TestRecordIsNotFrozen:
             erc.load_expense_ratio_config()["by_type"]["office"]
 
     def test_report_row_shows_the_plain_ratio_without_an_override(self, store):
-        assert _metric(_analyze(_record()), "Expense Ratio") == "42.0%"
+        assert _metric(_analyze(_record()), "Expense Ratio") == "46.0%"
 
     def test_mixed_use_records_its_blended_ratio(self, store):
         rec = _analyze(_record(property_type="Mixed-Use", commercial_rent=40_000.0,

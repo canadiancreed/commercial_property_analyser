@@ -427,7 +427,8 @@ class PropertyMenu(RateEditorMixin, ConfigEditorMixin, CsvHandlerMixin):
             # per-type financing config at analysis time — not shown or edited here.
             from analysis import expense_ratio_config
             _er = expense_ratio_config.resolve(
-                p.get("property_type"), p.get("lease_type"), p.get("expense_ratio"))
+                p.get("property_type"), p.get("lease_type"), p.get("expense_ratio"),
+                expense_ratio_config.record_has_own_rent(p))
             print(f"  Expense ratio: {_er.rate*100:.4g}% ({_er.label}) — set in Settings "
                   f"by property type/lease; re-read on every analysis")
             print(self.THIN_DIVIDER)
@@ -505,6 +506,8 @@ class PropertyMenu(RateEditorMixin, ConfigEditorMixin, CsvHandlerMixin):
                     print("  Invalid number.")
                     continue
                 update = {key: val}
+                if key in ("commercial_rent", "residential_rent"):
+                    update["annual_rent_user_entered"] = False   # replaces a direct total
                 if key == "commercial_rent":
                     update["commercial_rent_user_entered"] = val is not None
                 elif key == "residential_rent":
@@ -717,13 +720,14 @@ class PropertyMenu(RateEditorMixin, ConfigEditorMixin, CsvHandlerMixin):
             return
         print("  Building report", end="", flush=True)
         rows = []
-        for p in props:
-            scored  = self._scorer.score_property(p)
-            targets = self._scorer.solve_targets(p, self._record_to_prop, CommercialPropertyAnalyzer, self._resolver)
-            impacts = property_impacts(p, self._resolver, self._scorer,
-                                       CommercialPropertyAnalyzer, scored.get("score"))
-            print(".", end="", flush=True)
-            rows.append(self._build_report_row(p, scored, targets, impacts))
+        with self._store.read_snapshot():      # read settings / rents once, not per score
+            for p in props:
+                scored  = self._scorer.score_property(p)
+                targets = self._scorer.solve_targets(p, self._record_to_prop, CommercialPropertyAnalyzer, self._resolver)
+                impacts = property_impacts(p, self._resolver, self._scorer,
+                                           CommercialPropertyAnalyzer, scored.get("score"))
+                print(".", end="", flush=True)
+                rows.append(self._build_report_row(p, scored, targets, impacts))
         print(" done.")
         self._prop_rpt.open_in_browser(rows)
 
@@ -760,12 +764,13 @@ class PropertyMenu(RateEditorMixin, ConfigEditorMixin, CsvHandlerMixin):
             return
         print("  Building negotiation targets", end="", flush=True)
         rows = []
-        for p in props:
-            scored  = self._scorer.score_property(p)
-            targets = self._scorer.solve_targets(
-                p, self._record_to_prop, CommercialPropertyAnalyzer, self._resolver)
-            print(".", end="", flush=True)
-            rows.append(self._build_report_row(p, scored, targets))
+        with self._store.read_snapshot():      # read settings / rents once, not per score
+            for p in props:
+                scored  = self._scorer.score_property(p)
+                targets = self._scorer.solve_targets(
+                    p, self._record_to_prop, CommercialPropertyAnalyzer, self._resolver)
+                print(".", end="", flush=True)
+                rows.append(self._build_report_row(p, scored, targets))
         print(" done.")
         self._nego_rpt.open_in_browser(rows)
 

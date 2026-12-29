@@ -565,6 +565,49 @@ financing route chosen for a listing are still based on the purchase price.
 ($1.3M + $1.5M construction, 54% of the project): DSCR 2.37 → 1.10, CoCR 5.60% → 2.26%,
 score 67.6 → 21.0.
 
+## Cap Rate by property type, and the 2026-12 weights (v6.1.0)
+
+**Owner directive.** One Cap Rate ramp (3 / 9) scored a hotel and an apartment building on the
+same yield, although they trade at different ones. Each type now has its own floor and ceiling
+(`score_weights.cap_rate_thresholds`; `untyped` for a listing with no type). There is still one
+Cap Rate weight, and no city-based cap rates.
+
+| Type | Floor | Ceiling |
+|---|---|---|
+| Multi-Family, Residential | 3.8 | 6.3 |
+| Mixed-Use | 4.5 | 7.0 |
+| Industrial | 5.0 | 7.5 |
+| Retail | 5.3 | 7.8 |
+| No type | 5.6 | 8.1 |
+| Retail-Office | 6.3 | 8.8 |
+| Office | 7.3 | 9.8 |
+| Hotel | 7.5 | 10.0 |
+
+**Weights:** Cap Rate 25, Financing Robustness 30, CoCR 15, IRR 15, Location 10, Equity
+Multiple 5, DSCR 0. DSCR stays at 0 because Financing Robustness is computed from the distance
+to the DSCR covenant; weighting both would count it twice. Location is still reported on the
+Market Risk axis and not scored, so the scored weights total 90 and are renormalised.
+
+**Ramps that replace the ones described in the fixes above:** CoCR 0 / 12 (was -10 / 15, so
+negative CoCR no longer has a rank order of its own: Fix 2), IRR 6 / 18 (was 0 / 18), DSCR
+1.00 / 1.60 (unweighted). The Equity Multiple ramp is still saturated at a 25-year hold.
+
+**Mortgage cover warning.** DSCR below 1.00 and below 1.20 are flagged but not scored. On the
+live data about six in ten listings, sold ones included, are below 1.20 at the asking price, so
+the warning is worded as a statement about the price and the assumed loan, not viability.
+
+## Market Risk: growth in both directions, and "no data" (v6.2.0)
+
+**What changed.** Growth was a yes/no test for decline. It is now stepped around a neutral
+0-1% a year, where about half the listings sit, so most labels hold still and the liquid / thin
+cut-offs did not need to move. On the live data 9 growing cities (35 listings) moved one label
+deeper. A city missing distance, population or growth is "no data"; it used to read "moderate".
+
+**Rejected.** Scaling growth from "best" to "worst" with no neutral point: it made 385 listings
+look worse and none better.
+
+**Still separate from the score**, for the reasons in the two-axis section above.
+
 ## Deliberate, non-standard choices
 
 These are judgment calls, **not** industry conventions. They are chosen for

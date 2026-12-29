@@ -4,8 +4,25 @@ from analysis.metrics.income import INCOME_METRIC_NAMES
 from analysis.underwriting_config import load_underwriting_config
 from analysis.screener_config import load_screener_config
 from analysis.financing_config import resolve_financing, mixed_use_commercial_gfa_share
+from analysis import dscr_warning
 
 METRIC_SELLER_BLEED = "Seller Bleed"
+
+CAP_RATE_BY_TYPE = "cap_rate_thresholds"   # score_weights key: {type: [floor, ceiling]}
+
+
+def default_cap_rate_ramps() -> dict:
+    """The shipped {type: [floor, ceiling]} pairs."""
+    from data import seeds
+    return seeds.CONFIG_DEFAULTS["score_weights"][CAP_RATE_BY_TYPE]
+
+
+def cap_rate_ramp(cfg: dict, property_type) -> list:
+    """[floor, ceiling] scoring the Cap Rate of a property type: its own pair, else the
+    'untyped' pair. A stored document with no per-type pairs uses the shipped ones."""
+    ramps = cfg.get(CAP_RATE_BY_TYPE) or default_cap_rate_ramps()
+    key = (property_type or "").strip().lower().replace("_", "-")
+    return ramps.get(key) or ramps["untyped"]
 
 
 def _dom_band(dom: float, cfg: dict) -> str:
@@ -26,27 +43,36 @@ def _drop_band(drop_pct: float, cfg: dict) -> str:
     return "none"
 
 
+MARKET_NO_DATA = "no data"      # city has no distance / population / growth on file
+
+
+def _growth_component(growth: float, steps: list) -> float:
+    """Thinness contribution of a city's annual population growth, from the
+    `liquidity_growth_steps` table of [growth % below, value]: positive for a shrinking
+    city, 0 for slow growth, negative (a deeper market) as growth picks up."""
+    for below, value in steps:
+        if below is None or growth < below:
+            return value
+    return steps[-1][1]
+
+
 def _liquidity_band(dist_km, demo: dict, cfg: dict) -> tuple:
-    """Config-weighted market-thinness proxy from distance to the nearest major
-    centre and city population/growth. Missing inputs default to the moderate
-    midpoint (0.5) rather than assuming either liquid or thin."""
-    dist_component = (
-        max(0.0, min(1.0, dist_km / cfg["liquidity_distance_reference_km"]))
-        if dist_km is not None else 0.5
-    )
-    population = demo.get("population") if demo else None
-    pop_component = (
-        max(0.0, min(1.0, (cfg["liquidity_population_reference"] - population)
-                     / cfg["liquidity_population_reference"]))
-        if population else 0.5
-    )
-    growth = demo.get("growth_pct_annual") if demo else None
-    growth_component = 1.0 if (growth is not None and growth < 0) else 0.0
+    """(band, thinness): market depth from distance to the nearest major centre, city
+    population and population growth. ("no data", None) when any of the three is missing -
+    a guess would read as a real grade."""
+    population = (demo or {}).get("population")
+    growth     = (demo or {}).get("growth_pct_annual")
+    if dist_km is None or not population or growth is None:
+        return MARKET_NO_DATA, None
+    dist_component = max(0.0, min(1.0, dist_km / cfg["liquidity_distance_reference_km"]))
+    pop_component = max(0.0, min(1.0, (cfg["liquidity_population_reference"] - population)
+                                 / cfg["liquidity_population_reference"]))
     thinness = (
         cfg["liquidity_weight_distance"] * dist_component +
         cfg["liquidity_weight_population"] * pop_component +
-        cfg["liquidity_weight_growth"] * growth_component
+        cfg["liquidity_weight_growth"] * _growth_component(growth, cfg["liquidity_growth_steps"])
     )
+    thinness = max(0.0, min(1.0, thinness))
     if thinness >= cfg["liquidity_thin_threshold"]:
         band = "thin"
     elif thinness <= cfg["liquidity_liquid_threshold"]:
@@ -202,8 +228,10 @@ class PropertyScorer:
         def clamp(v, lo, hi):
             return max(lo, min(hi, v))
 
+        cap_ramp = cap_rate_ramp(cfg, p.get("property_type"))
+
         def component(key, raw_value, invert=False):
-            lo, hi = thresholds.get(key, [0, 1])
+            lo, hi = cap_ramp if key == "Cap Rate" else thresholds.get(key, [0, 1])
             if hi == lo:
                 return 0.0
             s = ((lo - raw_value) / (lo - hi)) if invert else ((raw_value - lo) / (hi - lo))
@@ -248,7 +276,8 @@ class PropertyScorer:
         # of a fake 0.0 bar. A stored 0.0 is a genuine measurement and is kept.
         robustness = p.get("financing_robustness")
         robustness_pending = robustness is None
-        s_robust = 0.0 if robustness_pending else clamp(robustness / 10.0, 0, 10)
+        s_robust = (0.0 if robustness_pending
+                    else component("Financing Robustness", robustness / 100.0))
 
         scores = {
             "Cap Rate":        component("Cap Rate",        cap_rate),
@@ -454,8 +483,9 @@ class PropertyScorer:
         # signals. `would_have_docked_pct` records the haircut the pre-split model
         # applied to the quality score, kept for transparency only.
         market_risk = {
-            "grade":              liquidity_band,          # liquid | moderate | thin
-            "liquidity_thinness": round(liquidity_thinness, 3),
+            "grade":              liquidity_band,          # liquid | moderate | thin | no data
+            "liquidity_thinness": (round(liquidity_thinness, 3)
+                                   if liquidity_thinness is not None else None),
             "dom_band":           dom_band,
             "price_drop_band":    drop_band,
             "dist_km":            dist_km,
@@ -494,6 +524,12 @@ class PropertyScorer:
             # Axis 2 — reported next to the quality score, never subtracted from it.
             "market_risk": market_risk,
             "income_confidence": p.get("income_confidence"),
+            # Display only — never an input to the score above.
+            "dscr_warning": dscr_warning.assess(p),
+            "ramps": {"cap_rate": list(cap_ramp), "coc": thresholds.get("CoCR"),
+                      "dscr": thresholds.get("DSCR"), "irr": thresholds.get("IRR"),
+                      "em": thresholds.get("Equity Multiple"),
+                      "cf_pct": thresholds.get("Cash Flow")},
             "cap_rate":    cap_rate,
             "coc":         coc,
             "dscr":        dscr,
@@ -544,15 +580,21 @@ class PropertyScorer:
             except Exception:
                 return 0.0
 
-        def bisect_lever(key, lo, hi, n=60, invert=False):
+        def bisect_lever(key, lo, hi, final, n=60, invert=False):
+            """The target for ``key``: ``final`` turns a raw value into the rounded target,
+            or None when it is too close to today's value to report. The answer always lies
+            between lo and hi and ``final`` only steps one way, so once both ends give the
+            same target further halving cannot change it."""
             for _ in range(n):
+                if final(lo) == final(hi):
+                    break
                 mid = (lo + hi) / 2
                 s   = score_with({key: mid})
                 if s >= 99.5:
                     lo = mid if invert else (lo, hi := mid)[0]
                 else:
                     hi = mid if invert else (lo := mid, hi)[1]
-            return (lo + hi) / 2
+            return final((lo + hi) / 2)
 
         base_price = p.get("asking_price", 0)
         base_rent  = (p.get("commercial_rent") or 0) + (p.get("residential_rent") or 0)
@@ -563,29 +605,33 @@ class PropertyScorer:
         if base_price > 0:
             lo_p, hi_p = base_price * 0.10, base_price
             if score_with({"asking_price": lo_p}) >= 99.5:
-                t = bisect_lever("asking_price", lo_p, hi_p, invert=True)
-                if t < base_price * 0.999:
-                    targets["price"] = round(t / 1000) * 1000
+                t = bisect_lever("asking_price", lo_p, hi_p, invert=True, final=lambda v:
+                                 round(v / 1000) * 1000 if v < base_price * 0.999 else None)
+                if t is not None:
+                    targets["price"] = t
 
         if base_rent > 0:
             lo_r, hi_r = base_rent, base_rent * 5
             if score_with({"annual_rent": hi_r}) >= 99.5:
-                t = bisect_lever("annual_rent", lo_r, hi_r)
-                if t > base_rent * 1.001:
-                    targets["rent"] = round(t / 100) * 100
+                t = bisect_lever("annual_rent", lo_r, hi_r, final=lambda v:
+                                 round(v / 100) * 100 if v > base_rent * 1.001 else None)
+                if t is not None:
+                    targets["rent"] = t
 
         if base_rate > 0:
             lo_i, hi_i = 0.005, base_rate
             if score_with({"interest_rate": lo_i}) >= 99.5:
-                t = bisect_lever("interest_rate", lo_i, hi_i, invert=True)
-                if t < base_rate * 0.999:
-                    targets["rate"] = round(t * 10000) / 10000
+                t = bisect_lever("interest_rate", lo_i, hi_i, invert=True, final=lambda v:
+                                 round(v * 10000) / 10000 if v < base_rate * 0.999 else None)
+                if t is not None:
+                    targets["rate"] = t
 
         if base_dp < 0.95:
             lo_d, hi_d = base_dp, 0.95
             if score_with({"down_payment_pct": hi_d}) >= 99.5:
-                t = bisect_lever("down_payment_pct", lo_d, hi_d)
-                if t > base_dp * 1.001:
-                    targets["down_pct"] = round(t * 1000) / 1000
+                t = bisect_lever("down_payment_pct", lo_d, hi_d, final=lambda v:
+                                 round(v * 1000) / 1000 if v > base_dp * 1.001 else None)
+                if t is not None:
+                    targets["down_pct"] = t
 
         return targets

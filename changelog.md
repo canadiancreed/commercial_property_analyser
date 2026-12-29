@@ -6,6 +6,75 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [6.2.0] — 2026-12-29
+
+### Changed
+
+- **Market Risk counts population growth both ways.** It only penalised shrinking cities, so
+  5% growth read the same as 0%. Growth now works in steps: below -1% a year and below 0%
+  make a market thinner, 0-1% is neutral, and 1%, 2% and 3% make it progressively deeper.
+  The steps are in the `underwriting` settings (`liquidity_growth_steps`). The liquid / thin
+  cut-offs are unchanged. The score is not affected.
+- **A city with no distance, population or growth on file shows "no data"** instead of
+  "moderate".
+
+### Upgrade
+
+- Schema v11 adds the new setting. The database is copied first. No re-analysis is needed.
+
+---
+
+## [6.1.0] — 2026-12-28
+
+_The NNN ratio needs a net rent, Cap Rate is scored by property type, and thin mortgage
+cover is flagged._
+
+### Changed
+
+- **The NNN expense ratio is used only when a listing is tagged NNN and has its own rent**,
+  which is taken as net. City averages are gross, so a tagged listing priced at one now uses
+  the normal ratio for its type (Mixed-Use: the Mixed-Use commercial ratio). Still never
+  applied to Multi-Family or Residential.
+- **Cap Rate is scored on a floor and ceiling per property type** instead of one 3 / 9 pair:
+  Multi-Family and Residential 3.8 / 6.3, Mixed-Use 4.5 / 7.0, Industrial 5.0 / 7.5, Retail
+  5.3 / 7.8, no type 5.6 / 8.1, Retail-Office 6.3 / 8.8, Office 7.3 / 9.8, Hotel 7.5 / 10.0.
+  One weight for all types; each pair is editable in Settings and in the terminal.
+- **Scoring weights**: Cap Rate 25, CoCR 15, IRR 15, Equity Multiple 5, Location 10,
+  Financing Robustness 30, DSCR 0. Financing Robustness is itself built on DSCR, so DSCR
+  carries no weight of its own. Ramps: CoCR 0 / 12, DSCR 1.00 / 1.60, IRR 6 / 18.
+- **Expense ratio defaults**: Office 46, Industrial 27, Retail-Office 42, Multi-Family 40,
+  Hotel 65 (Retail 38, Residential 40, NNN 8, no type 40 and Mixed-Use commercial 40 are
+  unchanged). Warning ranges are unchanged.
+- Report card colours follow the settings each listing was scored on, and the Op Expense
+  Ratio grade follows the type's own typical range (a 27% industrial ratio read "POOR").
+
+### Added
+
+- **Two-level mortgage cover warning** on the listing's card in the Investment report: red
+  below a DSCR of 1.00, amber below 1.20, with the price at which cover reaches 1.20. It is
+  not shown in the property list or the property pop-up, and never changes the score. It
+  uses the unrounded DSCR (1.197 displays as 1.20).
+
+### Fixed
+
+- **The Investment report and Negotiation targets took about 5 minutes on 1,090 listings;
+  the figures now take about 10 seconds**, with identical results. Settings, rents and city
+  data are read once per report (`DataStore.read_snapshot`) instead of on every trial
+  score, and each target search stops once its rounded answer is settled.
+- **An expense ratio override on a Mixed-Use listing was ignored.** It now applies to the
+  whole building.
+- **"Direct total rent" was lost on re-analysis**, replaced by the city average. It is now
+  remembered as entered.
+
+### Upgrade
+
+- Schema v10. The database is copied first (`db/properties.backup-schema-v9-…db`, which also
+  holds the previous settings). The saved expense ratios and property-scoring settings are
+  then **set** to the values above and every listing is re-analysed once. City-ranking
+  settings are not changed.
+
+---
+
 ## [6.0.4] — 2026-12-11
 
 _An import stops and flags a property that is already stored, and writes no notes._

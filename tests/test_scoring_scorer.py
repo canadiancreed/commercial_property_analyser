@@ -57,7 +57,7 @@ class TestConfig:
         assert cfg["weights"]["Price Drop"] == 0.0
         assert cfg["weights"]["DOM"] == 0.0
         total = sum(cfg["weights"].values())
-        assert total == pytest.approx(0.92, abs=0.001)
+        assert total == pytest.approx(1.0, abs=0.001)
 
 
 # ── score_property ─────────────────────────────────────────────────────────────

@@ -83,7 +83,7 @@ from analysis.financing_config import (
     load_financing_config, save_financing_config, base_rate_info,
     get_raw_config, save_raw,
 )
-from scoring.scorer import PropertyScorer
+from scoring.scorer import PropertyScorer, CAP_RATE_BY_TYPE, default_cap_rate_ramps
 from scoring.city_ranker import CityRanker
 from reporting.property_report import PropertyReportGenerator
 from reporting.city_report import CityReportGenerator
@@ -420,7 +420,9 @@ def portfolio_tab():
             {"headerName": "IRR", "field": "irr", "width": 100, "type": "numericColumn",
              "valueFormatter": "value == null ? '—' : value.toFixed(1) + '%'"},
             {"headerName": "Market", "field": "market", "width": 110, "filter": True,
-             "headerTooltip": "Market Risk (exit liquidity) — reported separately; "
+             "headerTooltip": "Market Risk (exit liquidity) from distance to a major centre, "
+                              "population and population growth. 'no data': fill the city in "
+                              "under City data. Reported separately; "
                               "it does not lower the Score."},
             {"headerName": "Status", "field": "status", "width": 100},
             {"headerName": "Rpt", "field": "analyzed", "width": 70},
@@ -540,10 +542,12 @@ async def open_report(idx: int):
     dialog.open()
 
     try:
-        scored  = scorer.score_property(p)
-        targets = scorer.solve_targets(
-            p, record_to_prop, CommercialPropertyAnalyzer, resolver)
+        with store.read_snapshot():
+            scored  = scorer.score_property(p)
+            targets = scorer.solve_targets(
+                p, record_to_prop, CommercialPropertyAnalyzer, resolver)
         row  = build_report_row(p, scored, targets)
+        row["dscr_warning"] = None   # shown on the full Investment report only, not here
         html = prop_rpt.render([row])
         out  = REPORTS_DIR / f"report_{idx}.html"
         out.write_text(html, encoding="utf-8")
@@ -722,7 +726,9 @@ def dynamic_form():
             with ui.row().classes("w-full gap-3"):
                 FIELDS["commercial_lease_expiry"] = ui.input("Commercial lease expiry", value=pv("commercial_lease_expiry", "")).props("type=date").classes("w-48")
                 ui.label("A commercial rent you enter is treated as advertised (actual), "
-                         "not a market estimate.").classes("text-xs text-slate-500 self-center")
+                         "not a market estimate. If the lease type is NNN it is taken as net "
+                         "rent, so enter the net figure.").classes(
+                    "text-xs text-slate-500 self-center")
 
     if "residential" in groups:
         with card("Residential unit mix", "apartment"):
@@ -1227,7 +1233,10 @@ async def open_html_report(title: str, build_fn):
     try:
         # Off the event loop so the spinner renders; the heavy reports solve targets
         # for every property, which can take a few seconds at full scale.
-        html = await asyncio.to_thread(build_fn)
+        def build():
+            with store.read_snapshot():      # read settings / rents once, not per score
+                return build_fn()
+        html = await asyncio.to_thread(build)
         key  = re.sub(r"\W+", "_", title).strip("_").lower()
         out  = REPORTS_DIR / f"report_{key}.html"
         out.write_text(html, encoding="utf-8")
@@ -1613,10 +1622,13 @@ def _expense_ratio_card():
             nnn_in = _pct("NNN lease", cfg["nnn"], (cfg.get("sources") or {}).get("nnn"))
             untyped_in = _pct("No type chosen yet", cfg["untyped"])
             mixed_in = _pct("Mixed-Use: commercial part", mixed_cur)
-        ui.label("The NNN ratio replaces the type ratio on a commercial listing tagged NNN; it "
+        ui.label("The NNN ratio is used only when a commercial listing is tagged NNN and has its "
+                 "own rent entered, which is taken as net. A listing tagged NNN that uses the "
+                 "city average rent (a gross rent) keeps the normal ratio for its type. NNN "
                  "never applies to Multi-Family or Residential. Mixed-Use is worked out per "
-                 "part: the residential part uses the Residential ratio and the commercial part "
-                 "uses the ratio above, or the NNN ratio when the listing is tagged NNN.").classes(
+                 "part: the residential part uses the Residential ratio, and the commercial part "
+                 "uses the Mixed-Use commercial ratio, or the NNN ratio when the listing is "
+                 "tagged NNN and has its own commercial rent.").classes(
             "text-xs text-slate-400")
 
         def _frac(widget, name):
@@ -1772,22 +1784,53 @@ def settings_tab():
             ui.label("Floor (score 0)").classes("text-xs font-semibold text-slate-500")
             ui.label("Ceiling (score 10)").classes("text-xs font-semibold text-slate-500")
             for k in weights:
-                lo, hi = thresholds.get(k, [0, 1])
                 ui.label(k).classes("text-sm text-slate-700")
+                if k == "Cap Rate":      # one weight, a floor / ceiling per type (below)
+                    w_inputs[k] = {"w": ui.number(value=round(weights[k] * 100, 1), format="%.1f",
+                                                  on_change=_update_total).props("dense")}
+                    ui.label("by type, below").classes("text-xs text-slate-400")
+                    ui.label("by type, below").classes("text-xs text-slate-400")
+                    continue
+                lo, hi = thresholds.get(k, [0, 1])
                 w_inputs[k] = {
                     "w":  ui.number(value=round(weights[k] * 100, 1), format="%.1f", on_change=_update_total).props("dense"),
                     "lo": ui.number(value=lo, format="%.2f").props("dense"),
                     "hi": ui.number(value=hi, format="%.2f").props("dense"),
                 }
         _update_total()
+        ui.label("Location is shown as Market Risk and is not counted in the score, so the other "
+                 "weights are scaled up to fill its share.").classes("text-xs text-slate-400 mt-1")
+
+        ui.separator().classes("my-2")
+        ui.label("Cap Rate % by property type").classes("text-xs font-semibold text-slate-500")
+        cap_ramps = {k: list(v) for k, v in
+                     (scfg.get(CAP_RATE_BY_TYPE) or default_cap_rate_ramps()).items()}
+        cap_inputs = {}
+        with ui.grid(columns=3).classes("w-full gap-x-4 gap-y-1 items-center"):
+            ui.label("Property type").classes("text-xs font-semibold text-slate-500")
+            ui.label("Floor (score 0)").classes("text-xs font-semibold text-slate-500")
+            ui.label("Ceiling (score 10)").classes("text-xs font-semibold text-slate-500")
+            for k, (lo, hi) in cap_ramps.items():
+                ui.label("No type" if k == "untyped"
+                         else "-".join(w.capitalize() for w in k.split("-"))).classes(
+                    "text-sm text-slate-700")
+                cap_inputs[k] = (ui.number(value=lo, format="%.2f").props("dense"),
+                                 ui.number(value=hi, format="%.2f").props("dense"))
 
         def save_scoring():
             try:
+                new_caps = {k: [float(lo.value), float(hi.value)]
+                            for k, (lo, hi) in cap_inputs.items()}
+                if any(lo >= hi for lo, hi in new_caps.values()):
+                    ui.notify("Each Cap Rate ceiling must be above its floor.", type="warning")
+                    return
                 for k, ins in w_inputs.items():
                     weights[k] = round((ins["w"].value or 0) / 100, 4)
-                    thresholds[k] = [float(ins["lo"].value), float(ins["hi"].value)]
+                    if "lo" in ins:
+                        thresholds[k] = [float(ins["lo"].value), float(ins["hi"].value)]
                 scfg["weights"] = weights
                 scfg["thresholds"] = thresholds
+                scfg[CAP_RATE_BY_TYPE] = new_caps
                 scorer.save_config(scfg)
                 refresh_portfolio()     # re-score the grid now (also logs moved scores)
                 ui.notify("Saved scoring weights & thresholds.", type="positive")

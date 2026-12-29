@@ -18,6 +18,9 @@ from reporting.regulation_report import regulation_tags
 
 
 def record_to_prop(p: dict) -> PropertyInput:
+    # A direct total typed by the user is the rent. The analysis also stores it as
+    # `commercial_rent`, which must not be mistaken for a market figure to look up again.
+    direct_total = bool(p.get("annual_rent_user_entered") and p.get("annual_rent"))
     um_data   = p.get("unit_mix") or {}
     has_units = any(um_data.get(k, 0) for k in
                     ("bachelor", "one_br", "two_br", "three_br", "four_br", "unknown"))
@@ -48,10 +51,11 @@ def record_to_prop(p: dict) -> PropertyInput:
         commercial_lease_expiry=p.get("commercial_lease_expiry"),
         construction_cost=p.get("construction_cost", 0) or 0,
         listing_date=p.get("listing_date", date.today().isoformat()),
-        commercial_rent=p.get("commercial_rent") or None,
-        residential_rent=p.get("residential_rent") or None,
-        annual_rent=(p.get("annual_rent") or None) if not (
+        commercial_rent=None if direct_total else (p.get("commercial_rent") or None),
+        residential_rent=None if direct_total else (p.get("residential_rent") or None),
+        annual_rent=(p.get("annual_rent") or None) if direct_total or not (
             p.get("commercial_rent") or p.get("residential_rent")) else None,
+        annual_rent_user_entered=direct_total,
         city=p.get("city"), province=p.get("province"),
         property_type=p.get("property_type"), unit_mix=unit_mix,
         hotel_rooms=p.get("hotel_rooms", 0) or 0, hotel_adr=p.get("hotel_adr"),
@@ -178,6 +182,9 @@ def build_report_row(p: dict, scored: dict, targets: dict, rule_impacts: dict = 
         # None for a listing that follows Settings).
         "expense_ratio": expense_ratio_config.applied_for_record(p),
         "expense_ratio_source": p.get("expense_ratio_source"),
+        # Two-level mortgage-cover warning (display only, never scored) and the scoring
+        # ramps this listing was scored on, so the card colours match the score.
+        "dscr_warning": scored.get("dscr_warning"), "ramps": scored.get("ramps", {}),
         "lease_type": p.get("lease_type", ""),
         "results": p.get("results", []), "income_confidence": p.get("income_confidence"),
         "income_size_band": p.get("income_size_band"), "targets": targets,

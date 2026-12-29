@@ -143,7 +143,7 @@ def test_tm4_pure_residential_ignores_nnn_tag():
 def test_tm4_component_residential_ratio_is_tag_invariant():
     kw = dict(comm_vacancy=0.125, res_vacancy=0.04, comm_gross_ratio=0.40,
               comm_nnn_ratio=0.08, res_ratio=0.40, majority_threshold=0.50)
-    a = MixedUseComponents(40_000, 65_400, "NNN", **kw)
+    a = MixedUseComponents(40_000, 65_400, "NNN", own_comm_rent=True, **kw)
     b = MixedUseComponents(40_000, 65_400, "Normal", **kw)
     assert a.res_opex == pytest.approx(b.res_opex)      # residential unaffected
     assert a.comm_opex < b.comm_opex                    # commercial lowered by NNN
@@ -209,7 +209,7 @@ def test_tm6_internal_prose_never_appears_on_any_card():
     fixtures = [
         _analyze("Mixed-Use", price=730_000, comm=40_000, res=65_400, lease="NNN"),
         _analyze("Mixed-Use", price=590_000, comm=32_801.50, res=72_300, lease="Normal"),
-        _analyze("Office", price=1_800_000, comm=333_000, lease="Normal"),
+        _analyze("Office", price=1_800_000, comm=370_000, lease="Normal"),
     ]
     d = DealFinancing(_small_balance_fin(True), 500_000, 52_554.60, gpr=90_300, units=6)
     blob = " ".join(r.value for a in fixtures for r in a.report())
@@ -228,14 +228,14 @@ def test_tm7_lease_expiry_present_and_absent():
 
 
 def test_tm7_non_mixed_use_never_shows_lease_expiry():
-    a = _analyze("Office", price=1_800_000, comm=333_000, lease="Normal")
+    a = _analyze("Office", price=1_800_000, comm=370_000, lease="Normal")
     assert "Commercial Lease Expiry" not in _row_values(a)
 
 
 # ── T-M8: isolation — component config has zero effect outside mixed_use ──────
 
 def test_tm8_non_mixed_use_untouched():
-    office = _analyze("Office", price=1_800_000, comm=333_000, lease="Normal")
+    office = _analyze("Office", price=1_800_000, comm=370_000, lease="Normal")
     assert office.mixed_use is None
     assert office.income.vacancy_rate == pytest.approx(0.14)      # office default, not component
     assert "Commercial Share of GPR" not in _row_values(office)
