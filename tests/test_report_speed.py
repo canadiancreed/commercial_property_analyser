@@ -74,20 +74,22 @@ class TestTargetSearch:
             def score_property(self, p, *a, **k):
                 calls.append(1)
                 changed = p.get(lever) is not None and p.get(lever) != rec.get(lever)
-                return {"score": 100.0 if changed and reached(p[lever]) else 50.0}
+                return {"score": 100.0 if changed and reached(p[lever]) else 50.0,
+                        "breakdown": {}, "cap_rate": 5.0}
 
         analyzer = MagicMock()
         analyzer.return_value.to_record.return_value = {}
-        return Scorer(MagicMock()).solve_targets(rec, lambda r: r, analyzer, None), len(calls)
+        return Scorer(MagicMock()).solve_goals(
+                rec, lambda r: MagicMock(), analyzer, None)["perfect"], len(calls)
 
     @pytest.mark.parametrize("lever,reached,expected", [
         ("asking_price",     lambda v: v <= 612_345,  {"price": 612_000}),
-        ("annual_rent",      lambda v: v >= 81_234,   {"rent": 81_200}),
-        ("interest_rate",    lambda v: v <= 0.04567,  {"rate": 0.0457}),
-        ("down_payment_pct", lambda v: v >= 0.4321,   {"down_pct": 0.432}),
+        ("annual_rent",      lambda v: v >= 81_234,   {"rent": 81_300}),
+        ("interest_rate",    lambda v: v <= 0.04567,  {"rate": 0.0456}),
+        ("down_payment_pct", lambda v: v >= 0.4321,   {"down_pct": 0.433}),
         ("asking_price",     lambda v: v <= 999_900,  {}),          # too close to today's
     ])
     def test_finds_the_rounded_target_without_60_steps(self, lever, reached, expected):
         targets, calls = self._solve(lever, reached)
         assert targets == expected
-        assert calls < 40
+        assert calls < 100

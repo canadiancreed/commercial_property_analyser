@@ -348,7 +348,7 @@ class TestMigrationV8:
 
     def test_no_flag_when_nothing_was_stored(self, tmp_path):
         path = self._legacy_db(tmp_path, [_record(expense_ratio=None)])
-        assert DataStore(properties_path=path).reanalysis_pending() is None
+        assert "expense" not in DataStore(properties_path=path).reanalysis_pending()   # v12 asks
 
     def test_new_database_owes_nothing(self, tmp_path):
         s = DataStore(properties_path=str(tmp_path / "new.db"))

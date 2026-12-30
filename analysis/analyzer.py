@@ -108,7 +108,6 @@ def build_partial_record(prop: PropertyInput, existing: dict = None) -> dict:
         "income_size_band":    None,
         "confidence_multiplier": None,
         "verified_income_pct": None,
-        "dscr":                None,
         "results":          [],
     }
 
@@ -269,7 +268,7 @@ class CommercialPropertyAnalyzer:
                                else annual_rent - imputed_total)
             self.income_confidence = IncomeConfidenceMetrics(
                 annual_rent, verified_income, imputed_lines,
-                cap_rate=self.income.cap_rate,
+                cap_rate=self.income.cap_rate, property_type=prop.property_type,
             )
             self.exit     = ExitMetrics(prop, self.income.entry_cap, self.income.est_noi,
                                         self.mortgage.loan_balance,
@@ -515,9 +514,6 @@ class CommercialPropertyAnalyzer:
             "verified_income_pct": (
                 self.income_confidence.verified_income_pct if self.income_confidence else None
             ),
-            # Unrounded DSCR for the cover warning (the displayed row is rounded, so
-            # 1.197 reads "1.20"). None = can't be calculated (no debt / no income).
-            "dscr": (self.debt.dscr if self.debt and self.mortgage.annual_mortgage else None),
             # Fix 6: the 0-100 financing-robustness sub-score, stored top-level so
             # the scorer reads a clean numeric (the displayed row carries a rich
             # human-readable string that would not parse as a metric value).

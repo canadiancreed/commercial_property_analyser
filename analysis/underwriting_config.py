@@ -62,5 +62,15 @@ def load_underwriting_config(force_reload: bool = False) -> dict:
     return data
 
 
+def cap_rate_risk_threshold(property_type) -> float:
+    """The cap rate above which a listing of this type loses points. Each type's own limit sits
+    just above the cap rate at which it can earn full marks on its assumed loan terms (a type
+    with a bigger down payment needs a higher one); `cap_rate_risk_threshold_pct` otherwise."""
+    cfg = load_underwriting_config()
+    key = (property_type or "").strip().lower().replace("_", "-") or "untyped"
+    return (cfg.get("cap_rate_risk_threshold_by_type") or {}).get(
+        key, cfg["cap_rate_risk_threshold_pct"])
+
+
 def get(key: str):
     return load_underwriting_config()[key]

@@ -1,6 +1,6 @@
 """
 v6.1.0 — NNN ratio only on a listing's own (net) rent, Cap Rate scored per property type,
-the two-level DSCR warning, overrides on Mixed-Use, direct total rent surviving
+overrides on Mixed-Use, direct total rent surviving
 re-analysis, and the schema-v10 settings upgrade.
 """
 import glob
@@ -10,14 +10,12 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from analysis import dscr_warning, expense_ratio_config as erc, screener_config
+from analysis import expense_ratio_config as erc, screener_config
 from analysis.analyzer import CommercialPropertyAnalyzer
 from analysis.rent_resolver import RentResolver
 from analysis.report_builder import build_report_row, record_to_prop, reanalyze_properties
 from data import seeds
 from data.store import DataStore
-from reporting.printer import ReportPrinter
-from reporting.property_report import PropertyReportGenerator
 from scoring.scorer import CAP_RATE_BY_TYPE, PropertyScorer, cap_rate_ramp
 from ui.config_editor import ConfigEditorMixin
 import form_logic
@@ -166,10 +164,10 @@ def test_the_shipped_ratio_of_a_type_is_never_graded_poor(ptype):
 
 # ── Cap Rate per property type ────────────────────────────────────────────────
 
-def _scored(cap, ptype, raw_dscr=1.5):
+def _scored(cap, ptype):
     rec = _record(property_type=ptype, financing_robustness=50.0, results=[
         {"metric": "Cap Rate", "value": f"{cap}%", "grade": ""},
-        {"metric": "DSCR", "value": "1.50", "grade": ""}], dscr=raw_dscr)
+        {"metric": "DSCR", "value": "1.50", "grade": ""}])
     return PropertyScorer(MagicMock(
         read_config=lambda n: json.loads(json.dumps(seeds.CONFIG_DEFAULTS[n])),
         load_city_distances=lambda: {}, load_city_demographics=lambda: {})).score_property(rec)
@@ -178,26 +176,26 @@ def _scored(cap, ptype, raw_dscr=1.5):
 class TestCapRateByType:
     # The breakdown is 0-100, i.e. ten times the 0-10 component score.
     @pytest.mark.parametrize("ptype,cap,score", [
-        ("Office", 8.3, 4.0), ("Multi-Family", 4.8, 4.0),
-        ("Industrial", 8.0, 10.0), ("Industrial", 4.5, 0.0),
-        (None, 5.6, 0.0), (None, 8.1, 10.0), ("Mixed-Use", 7.0, 10.0),
+        ("Office", 9.1, 4.0), ("Multi-Family", 5.6, 4.0),
+        ("Industrial", 10.0, 10.0), ("Industrial", 4.5, 0.0),
+        (None, 5.6, 0.0), (None, 10.1, 10.0), ("Mixed-Use", 9.0, 10.0),
     ])
     def test_component_score(self, ptype, cap, score):
         assert _scored(cap, ptype)["breakdown"]["Cap Rate"] / 10 == pytest.approx(score)
 
     def test_every_type_has_its_own_pair(self):
         assert seeds.CONFIG_DEFAULTS["score_weights"][CAP_RATE_BY_TYPE] == {
-            "multi-family": [3.8, 6.3], "residential": [3.8, 6.3], "mixed-use": [4.5, 7.0],
-            "industrial": [5.0, 7.5], "retail": [5.3, 7.8], "untyped": [5.6, 8.1],
-            "retail-office": [6.3, 8.8], "office": [7.3, 9.8], "hotel": [7.5, 10.0]}
+            "multi-family": [3.8, 8.3], "residential": [3.8, 8.3], "mixed-use": [4.5, 9.0],
+            "industrial": [5.0, 9.5], "retail": [5.3, 9.8], "untyped": [5.6, 10.1],
+            "retail-office": [6.3, 10.8], "office": [7.3, 11.8], "hotel": [7.5, 12.0]}
 
     def test_lookup_fallbacks(self):
-        assert cap_rate_ramp({}, "Mixed_Use") == [4.5, 7.0]
+        assert cap_rate_ramp({}, "Mixed_Use") == [4.5, 9.0]
         assert cap_rate_ramp({CAP_RATE_BY_TYPE: {"untyped": [1, 2]}}, "Office") == [1, 2]
 
     def test_report_carries_the_ramp_the_listing_was_scored_on(self):
         s = _scored(8.3, "Office")
-        assert build_report_row(_record(), s, {})["ramps"]["cap_rate"] == [7.3, 9.8]
+        assert build_report_row(_record(), s, {})["ramps"]["cap_rate"] == [7.3, 11.8]
 
     def test_terminal_editor(self, monkeypatch, capsys):
         answers = iter(["4 6.5", "9 1", "x"])
@@ -219,70 +217,6 @@ def test_robustness_uses_its_floor_and_ceiling():
     assert _scored(5, "Office")["breakdown"]["Financing Robustness"] == pytest.approx(50.0)
 
 
-# ── DSCR warning ──────────────────────────────────────────────────────────────
-
-class TestDscrWarning:
-    @pytest.mark.parametrize("dscr,level", [
-        (0.99, "uncovered"), (1.00, "thin"), (1.19, "thin"), (1.1973, "thin"),
-        (1.20, None), (1.2 - 1e-12, None), (2.0, None)])
-    def test_levels(self, dscr, level):
-        w = dscr_warning.assess({"dscr": dscr})
-        assert (w and w["level"]) == level
-
-    def test_wording(self):
-        assert dscr_warning.assess({"dscr": 1.19})["text"].startswith("DSCR below 1.20")
-        assert dscr_warning.assess({"dscr": 0.5})["text"].startswith("DSCR below 1.00")
-
-    @pytest.mark.parametrize("rec", [
-        {}, {"dscr": None}, {"dscr": float("inf")},
-        {"results": [{"metric": "DSCR", "value": "N/A (no debt)"}]}])
-    def test_silent_when_it_cannot_be_calculated(self, rec):
-        assert dscr_warning.assess(rec) is None
-
-    def test_older_record_falls_back_to_the_displayed_value(self):
-        rec = {"results": [{"metric": "DSCR", "value": "1.19"}]}
-        assert dscr_warning.assess(rec)["level"] == "thin"
-
-    def test_no_debt_analysis_stores_no_dscr(self):
-        prop = record_to_prop(_record()); prop.down_payment_pct = 1.0
-        rec = CommercialPropertyAnalyzer(prop, _resolver()).to_record()
-        assert rec["dscr"] is None and dscr_warning.assess(rec) is None
-
-    def test_never_changes_the_score(self):
-        rec = _record(financing_robustness=50.0, results=[
-            {"metric": "Cap Rate", "value": "8.0%", "grade": ""},
-            {"metric": "DSCR", "value": "1.50", "grade": ""}])
-        scorer = PropertyScorer(MagicMock(
-            read_config=lambda n: seeds.CONFIG_DEFAULTS[n],
-            load_city_distances=lambda: {}, load_city_demographics=lambda: {}))
-        shown  = scorer.score_property({**rec, "dscr": 1.5})
-        warned = scorer.score_property({**rec, "dscr": 1.1})
-        assert warned["dscr_warning"] and not shown["dscr_warning"]
-        assert warned["score"] == shown["score"]
-
-    def test_quoted_price_really_reaches_the_line(self):
-        for build in (0, 40_000):
-            rec = _run(_record(asking_price=300_000, construction_cost=build)).to_record()
-            w = dscr_warning.assess(rec)
-            assert w and w["price"] < 300_000
-            at = _run(_record(asking_price=w["price"], construction_cost=build)).debt.dscr
-            above = _run(_record(asking_price=w["price"] + 1_000, construction_cost=build)).debt.dscr
-            assert at >= 1.20 > above
-
-    def test_no_price_when_construction_alone_is_too_much(self):
-        w = dscr_warning.assess({"dscr": 0.2, "asking_price": 10_000, "construction_cost": 500_000})
-        assert w["price"] is None
-
-    def test_shown_on_the_report_card_only(self, capsys):
-        rec = {**_run(_record(asking_price=300_000)).to_record(), "address": "9 Thin St"}
-        scored = _scored(5, "Office", raw_dscr=rec["dscr"])
-        html = PropertyReportGenerator().render([build_report_row(rec, scored, {})])
-        assert html.count("${coverHtml(p)}") == 1                # the card only, not the popup
-        assert scored["dscr_warning"]["text"].split(" — ")[0] in html
-        ReportPrinter.list_properties(MagicMock(load_properties=lambda: [rec]))
-        assert "DSCR below" not in capsys.readouterr().out       # not in the property list
-
-
 # ── Schema v10 ────────────────────────────────────────────────────────────────
 
 class TestMigrationV10:
@@ -301,8 +235,6 @@ class TestMigrationV10:
         old["expense_ratios"]["by_type"].update({"office": 0.42, "warehouse": 0.2})
         old["expense_ratios"]["ranges"]["office"] = [0.1, 0.9]
         old["screener"]["mixed_use_commercial_gross_expense_ratio"] = 0.5
-        for k in ("dscr_warning_uncovered", "dscr_warning_thin"):
-            old["screener"].pop(k)
         for name, doc in old.items():
             s.write_config(name, doc)
         conn = sqlite3.connect(path)
@@ -322,7 +254,6 @@ class TestMigrationV10:
         assert er["by_type"] == {**new["expense_ratios"]["by_type"], "warehouse": 0.2}
         assert er["ranges"]["office"] == [0.1, 0.9]                    # warning ranges kept
         assert sc["mixed_use_commercial_gross_expense_ratio"] == 0.40
-        assert (sc["dscr_warning_uncovered"], sc["dscr_warning_thin"]) == (1.0, 1.2)
 
     def test_previous_settings_are_in_the_backup(self, tmp_path):
         path, old = self._old_db(tmp_path)

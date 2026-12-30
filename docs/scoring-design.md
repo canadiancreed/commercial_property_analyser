@@ -592,9 +592,45 @@ Market Risk axis and not scored, so the scored weights total 90 and are renormal
 negative CoCR no longer has a rank order of its own: Fix 2), IRR 6 / 18 (was 0 / 18), DSCR
 1.00 / 1.60 (unweighted). The Equity Multiple ramp is still saturated at a 25-year hold.
 
-**Mortgage cover warning.** DSCR below 1.00 and below 1.20 are flagged but not scored. On the
-live data about six in ten listings, sold ones included, are below 1.20 at the asking price, so
-the warning is worded as a statement about the price and the assumed loan, not viability.
+## Higher scoring ceilings (v6.3.0)
+
+**What changed.** The Cap Rate ceilings in the table above are all 2 points higher. The CoCR ramp is
+0 / 20 (was 0 / 12) and the IRR ramp 6 / 25 (was 6 / 18). Floors and weights are unchanged.
+
+**Why.** The scored factors move together, so a good listing hit every ceiling at once: 89 of 544
+active listings had a raw score of 100. Only the income-confidence haircut still separated them,
+and it grows with cap rates above 10%, so the top was ranked backwards. Among listings at 90 or
+more (without the two placeholder $1 prices), the rank correlation of score with cap rate was
+-0.68 and with CoCR -0.50. With the new ceilings the same listings give +0.41 and +0.60.
+
+**Effect.** Active listings at 100: 21 to 6; at 90 or more: 111 to 72; median 22 to 15. The
+overall order barely moves (rank correlation 0.99), so this mostly spreads out the top. 49
+listings still reach a raw 100. Scores from before this change are not comparable.
+
+## Cap rate limit by type (v6.3.0)
+
+A cap rate above a limit loses points, because it can mean a hidden risk or an overestimated rent.
+The limit was a flat 10%. Full marks on CoCR, IRR and Financing Robustness need a higher cap rate
+the bigger the assumed down payment, so on their own loan terms these types passed 10% first and
+could never score 100. The cap rate each type needs for full marks, measured on the live listings:
+Multi-Family and Mixed-Use up to 10.9, Industrial 10.8, Retail 11.7, Office and Retail-Office 13.1,
+Hotel 14.3. `underwriting.cap_rate_risk_threshold_by_type` sets each limit at the next half or
+whole point (11, 11, 11, 12, 13.5, 14.5); no type and Residential use 11.
+`cap_rate_risk_threshold_pct` is the fallback for a type not listed.
+
+## Score targets (v6.3.0)
+
+`scoring/target_solver.py` finds the single change that lifts a listing to green (75) or to 100.
+The score does not always keep rising along a lever: a lower price raises the cap rate, and above
+the type's cap rate limit that costs points. So each lever is scanned outward from
+today's value, and a target is shown only if its rounded value, fully re-analysed, reaches the
+goal. A rent target is scored as a typed-in rent, split as today between commercial and residential.
+
+**When one change is not enough.** Any listing can reach 100 if enough changes, so the page shows
+the combination. Construction costs points whatever else changes, so it is settled
+first; then the price (or rent) puts the cap rate between full marks and the type's limit.
+The loan terms stay as assumed for the type, and an interest rate target is never below the lowest
+rate lenders offer it: a target nobody can get is no target.
 
 ## Market Risk: growth in both directions, and "no data" (v6.2.0)
 

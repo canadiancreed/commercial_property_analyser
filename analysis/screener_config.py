@@ -19,8 +19,6 @@ _REQUIRED_KEYS = (
     "component_vacancy",
     "mixed_use_commercial_gross_expense_ratio",
     "commercial_majority_threshold",
-    "dscr_warning_uncovered",
-    "dscr_warning_thin",
 )
 
 _store = None

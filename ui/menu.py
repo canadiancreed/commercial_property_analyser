@@ -723,11 +723,11 @@ class PropertyMenu(RateEditorMixin, ConfigEditorMixin, CsvHandlerMixin):
         with self._store.read_snapshot():      # read settings / rents once, not per score
             for p in props:
                 scored  = self._scorer.score_property(p)
-                targets = self._scorer.solve_targets(p, self._record_to_prop, CommercialPropertyAnalyzer, self._resolver)
+                goals   = self._scorer.solve_goals(p, self._record_to_prop, CommercialPropertyAnalyzer, self._resolver)
                 impacts = property_impacts(p, self._resolver, self._scorer,
                                            CommercialPropertyAnalyzer, scored.get("score"))
                 print(".", end="", flush=True)
-                rows.append(self._build_report_row(p, scored, targets, impacts))
+                rows.append(self._build_report_row(p, scored, goals, impacts))
         print(" done.")
         self._prop_rpt.open_in_browser(rows)
 
@@ -767,10 +767,10 @@ class PropertyMenu(RateEditorMixin, ConfigEditorMixin, CsvHandlerMixin):
         with self._store.read_snapshot():      # read settings / rents once, not per score
             for p in props:
                 scored  = self._scorer.score_property(p)
-                targets = self._scorer.solve_targets(
+                goals   = self._scorer.solve_goals(
                     p, self._record_to_prop, CommercialPropertyAnalyzer, self._resolver)
                 print(".", end="", flush=True)
-                rows.append(self._build_report_row(p, scored, targets))
+                rows.append(self._build_report_row(p, scored, goals))
         print(" done.")
         self._nego_rpt.open_in_browser(rows)
 

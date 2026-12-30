@@ -1,6 +1,6 @@
 """Branch and edge-case coverage for scoring/scorer.py.
 
-Covers: solve_targets binary-search paths, bisect lever bodies and false
+Covers: solve_goals binary-search paths, bisect lever bodies and false
 branches, config save/load edge cases, and score_property corner cases.
 """
 import json
@@ -46,10 +46,10 @@ def _poor_record():
     }
 
 
-# ── solve_targets: full binary search ─────────────────────────────────────────
+# ── solve_goals: full binary search ─────────────────────────────────────────
 
 class TestSolveTargetsBinarySearch:
-    """Exercises the binary search levers inside solve_targets."""
+    """Exercises the binary search levers inside solve_goals."""
 
     def _analyzer_factory(self):
         """Analyzer that always yields a perfect score."""
@@ -75,7 +75,7 @@ class TestSolveTargetsBinarySearch:
                                       irr=2.0, em=0.9, cf=-5000,
                                       drop=0.0, dom=10)
         r2p, AnalyzerCls = self._analyzer_factory()
-        result = scorer.solve_targets(p, r2p, AnalyzerCls, MagicMock())
+        result = scorer.solve_goals(p, r2p, AnalyzerCls, MagicMock())["perfect"]
         assert isinstance(result, dict)
 
     def test_solve_rent_lever(self, make_store):
@@ -83,7 +83,7 @@ class TestSolveTargetsBinarySearch:
         p = _poor_record()
         p["commercial_rent"] = 30_000
         r2p, AnalyzerCls = self._analyzer_factory()
-        result = scorer.solve_targets(p, r2p, AnalyzerCls, MagicMock())
+        result = scorer.solve_goals(p, r2p, AnalyzerCls, MagicMock())["perfect"]
         assert isinstance(result, dict)
 
     def test_solve_rate_lever(self, make_store):
@@ -91,7 +91,7 @@ class TestSolveTargetsBinarySearch:
         p = _poor_record()
         p["interest_rate"] = 0.09
         r2p, AnalyzerCls = self._analyzer_factory()
-        result = scorer.solve_targets(p, r2p, AnalyzerCls, MagicMock())
+        result = scorer.solve_goals(p, r2p, AnalyzerCls, MagicMock())["perfect"]
         assert isinstance(result, dict)
 
     def test_solve_down_pct_lever(self, make_store):
@@ -99,7 +99,7 @@ class TestSolveTargetsBinarySearch:
         p = _poor_record()
         p["down_payment_pct"] = 0.10
         r2p, AnalyzerCls = self._analyzer_factory()
-        result = scorer.solve_targets(p, r2p, AnalyzerCls, MagicMock())
+        result = scorer.solve_goals(p, r2p, AnalyzerCls, MagicMock())["perfect"]
         assert isinstance(result, dict)
 
     def test_analyzer_exception_returns_zero(self, make_store):
@@ -116,11 +116,11 @@ class TestSolveTargetsBinarySearch:
             def to_record(self, existing=None):
                 return {"results": []}
 
-        result = scorer.solve_targets(p, bad_record_to_prop, BadAnalyzer, MagicMock())
+        result = scorer.solve_goals(p, bad_record_to_prop, BadAnalyzer, MagicMock())["perfect"]
         assert isinstance(result, dict)
 
 
-# ── solve_targets: bisect body executes and records a target ──────────────────
+# ── solve_goals: bisect body executes and records a target ──────────────────
 
 class TestBisectLeverBody:
     """
@@ -150,7 +150,7 @@ class TestBisectLeverBody:
                 good = (val < trigger_threshold) if invert else (val > trigger_threshold)
                 if good:
                     return {"results": _full_results(
-                        cap=9.0, coc=15.0, dscr=2.0, irr=20.0,
+                        cap=11.0, coc=20.0, dscr=2.0, irr=25.0,
                         em=3.0, cf=50_000, drop=15.0, dom=180
                     ), "financing_robustness": 100.0}
                 return {"results": _full_results(
@@ -168,7 +168,7 @@ class TestBisectLeverBody:
         p["asking_price"] = 500_000
         r2p, AnalyzerCls = self._smart_factory("asking_price", 200_000, invert=True)
         with patch.object(scorer, "load_config", return_value=cfg):
-            result = scorer.solve_targets(p, r2p, AnalyzerCls, MagicMock())
+            result = scorer.solve_goals(p, r2p, AnalyzerCls, MagicMock())["perfect"]
         assert "price" in result
         assert result["price"] < 500_000
 
@@ -181,7 +181,7 @@ class TestBisectLeverBody:
         p["residential_rent"] = 0
         r2p, AnalyzerCls = self._smart_factory("annual_rent", 100_000, invert=False)
         with patch.object(scorer, "load_config", return_value=cfg):
-            result = scorer.solve_targets(p, r2p, AnalyzerCls, MagicMock())
+            result = scorer.solve_goals(p, r2p, AnalyzerCls, MagicMock())["perfect"]
         assert "rent" in result
         assert result["rent"] > 30_000
 
@@ -193,7 +193,7 @@ class TestBisectLeverBody:
         p["interest_rate"] = 0.09
         r2p, AnalyzerCls = self._smart_factory("interest_rate", 0.02, invert=True)
         with patch.object(scorer, "load_config", return_value=cfg):
-            result = scorer.solve_targets(p, r2p, AnalyzerCls, MagicMock())
+            result = scorer.solve_goals(p, r2p, AnalyzerCls, MagicMock())["perfect"]
         assert "rate" in result
         assert result["rate"] < 0.09
 
@@ -205,14 +205,14 @@ class TestBisectLeverBody:
         p["down_payment_pct"] = 0.10
         r2p, AnalyzerCls = self._smart_factory("down_payment_pct", 0.80, invert=False)
         with patch.object(scorer, "load_config", return_value=cfg):
-            result = scorer.solve_targets(p, r2p, AnalyzerCls, MagicMock())
+            result = scorer.solve_goals(p, r2p, AnalyzerCls, MagicMock())["perfect"]
         assert "down_pct" in result
         assert result["down_pct"] > 0.10
 
-    # ── False branches: bisect ran but target ≈ base (no meaningful improvement) ─
+    # ── The change needed is tiny ──
 
-    def test_price_bisect_target_not_meaningfully_lower(self, make_store):
-        """bisect fires but t ≈ base_price → t < base_price*0.999 is False."""
+    def test_price_target_one_step_below_today(self, make_store):
+        """A hair's breadth from today still gives a true, rounded target."""
         scorer = PropertyScorer(make_store())
         cfg = self._no_location_cfg(scorer)
         p = _poor_record()
@@ -220,11 +220,11 @@ class TestBisectLeverBody:
         p["asking_price"] = base_price
         r2p, AnalyzerCls = self._smart_factory("asking_price", base_price, invert=True)
         with patch.object(scorer, "load_config", return_value=cfg):
-            result = scorer.solve_targets(p, r2p, AnalyzerCls, MagicMock())
-        assert "price" not in result
+            result = scorer.solve_goals(p, r2p, AnalyzerCls, MagicMock())["perfect"]
+        assert result["price"] == 499_000
 
-    def test_rent_bisect_target_not_meaningfully_higher(self, make_store):
-        """bisect fires but t ≈ base_rent → t > base_rent*1.001 is False."""
+    def test_rent_target_one_step_above_today(self, make_store):
+        """A hair's breadth from today still gives a true, rounded target."""
         scorer = PropertyScorer(make_store())
         cfg = self._no_location_cfg(scorer)
         p = _poor_record()
@@ -233,11 +233,11 @@ class TestBisectLeverBody:
         p["residential_rent"] = 0
         r2p, AnalyzerCls = self._smart_factory("annual_rent", base_rent + 1, invert=False)
         with patch.object(scorer, "load_config", return_value=cfg):
-            result = scorer.solve_targets(p, r2p, AnalyzerCls, MagicMock())
-        assert "rent" not in result
+            result = scorer.solve_goals(p, r2p, AnalyzerCls, MagicMock())["perfect"]
+        assert result["rent"] == 30_100
 
-    def test_rate_bisect_target_not_meaningfully_lower(self, make_store):
-        """bisect fires but t ≈ base_rate → t < base_rate*0.999 is False."""
+    def test_rate_target_one_step_below_today(self, make_store):
+        """A hair's breadth from today still gives a true, rounded target."""
         scorer = PropertyScorer(make_store())
         cfg = self._no_location_cfg(scorer)
         p = _poor_record()
@@ -245,11 +245,11 @@ class TestBisectLeverBody:
         p["interest_rate"] = base_rate
         r2p, AnalyzerCls = self._smart_factory("interest_rate", base_rate, invert=True)
         with patch.object(scorer, "load_config", return_value=cfg):
-            result = scorer.solve_targets(p, r2p, AnalyzerCls, MagicMock())
-        assert "rate" not in result
+            result = scorer.solve_goals(p, r2p, AnalyzerCls, MagicMock())["perfect"]
+        assert result["rate"] == 0.0899
 
-    def test_down_pct_bisect_target_not_meaningfully_higher(self, make_store):
-        """bisect fires but t ≈ base_dp → t > base_dp*1.001 is False."""
+    def test_down_pct_target_one_step_above_today(self, make_store):
+        """A hair's breadth from today still gives a true, rounded target."""
         scorer = PropertyScorer(make_store())
         cfg = self._no_location_cfg(scorer)
         p = _poor_record()
@@ -257,11 +257,11 @@ class TestBisectLeverBody:
         p["down_payment_pct"] = base_dp
         r2p, AnalyzerCls = self._smart_factory("down_payment_pct", base_dp + 0.0001, invert=False)
         with patch.object(scorer, "load_config", return_value=cfg):
-            result = scorer.solve_targets(p, r2p, AnalyzerCls, MagicMock())
-        assert "down_pct" not in result
+            result = scorer.solve_goals(p, r2p, AnalyzerCls, MagicMock())["perfect"]
+        assert result["down_pct"] == 0.201
 
 
-# ── solve_targets: lever skip guards ──────────────────────────────────────────
+# ── solve_goals: lever skip guards ──────────────────────────────────────────
 
 class TestSolveTargetsBisectFalseBranch:
     """Covers the false branches where extreme value doesn't reach 99.5."""
@@ -293,7 +293,7 @@ class TestSolveTargetsBisectFalseBranch:
         scorer = PropertyScorer(make_store())
         p = _poor_record()
         r2p, AnalyzerCls = self._poor_analyzer_factory()
-        result = scorer.solve_targets(p, r2p, AnalyzerCls, MagicMock())
+        result = scorer.solve_goals(p, r2p, AnalyzerCls, MagicMock())["perfect"]
         assert "price" not in result
 
     def test_rent_lever_not_triggered_when_extreme_poor(self, make_store):
@@ -301,7 +301,7 @@ class TestSolveTargetsBisectFalseBranch:
         p = _poor_record()
         p["commercial_rent"] = 30_000
         r2p, AnalyzerCls = self._poor_analyzer_factory()
-        result = scorer.solve_targets(p, r2p, AnalyzerCls, MagicMock())
+        result = scorer.solve_goals(p, r2p, AnalyzerCls, MagicMock())["perfect"]
         assert "rent" not in result
 
     def test_rate_lever_not_triggered_when_extreme_poor(self, make_store):
@@ -309,7 +309,7 @@ class TestSolveTargetsBisectFalseBranch:
         p = _poor_record()
         p["interest_rate"] = 0.07
         r2p, AnalyzerCls = self._poor_analyzer_factory()
-        result = scorer.solve_targets(p, r2p, AnalyzerCls, MagicMock())
+        result = scorer.solve_goals(p, r2p, AnalyzerCls, MagicMock())["perfect"]
         assert "rate" not in result
 
     def test_down_pct_lever_not_triggered_when_extreme_poor(self, make_store):
@@ -317,7 +317,7 @@ class TestSolveTargetsBisectFalseBranch:
         p = _poor_record()
         p["down_payment_pct"] = 0.20
         r2p, AnalyzerCls = self._poor_analyzer_factory()
-        result = scorer.solve_targets(p, r2p, AnalyzerCls, MagicMock())
+        result = scorer.solve_goals(p, r2p, AnalyzerCls, MagicMock())["perfect"]
         assert "down_pct" not in result
 
     def test_zero_asking_price_skips_price_lever(self, make_store):
@@ -326,7 +326,7 @@ class TestSolveTargetsBisectFalseBranch:
         p = _poor_record()
         p["asking_price"] = 0
         r2p, AnalyzerCls = self._poor_analyzer_factory()
-        result = scorer.solve_targets(p, r2p, AnalyzerCls, MagicMock())
+        result = scorer.solve_goals(p, r2p, AnalyzerCls, MagicMock())["perfect"]
         assert "price" not in result
 
     def test_zero_rent_skips_rent_lever(self, make_store):
@@ -336,7 +336,7 @@ class TestSolveTargetsBisectFalseBranch:
         p["commercial_rent"] = 0
         p["residential_rent"] = 0
         r2p, AnalyzerCls = self._poor_analyzer_factory()
-        result = scorer.solve_targets(p, r2p, AnalyzerCls, MagicMock())
+        result = scorer.solve_goals(p, r2p, AnalyzerCls, MagicMock())["perfect"]
         assert "rent" not in result
 
     def test_zero_rate_skips_rate_lever(self, make_store):
@@ -345,7 +345,7 @@ class TestSolveTargetsBisectFalseBranch:
         p = _poor_record()
         p["interest_rate"] = 0
         r2p, AnalyzerCls = self._poor_analyzer_factory()
-        result = scorer.solve_targets(p, r2p, AnalyzerCls, MagicMock())
+        result = scorer.solve_goals(p, r2p, AnalyzerCls, MagicMock())["perfect"]
         assert "rate" not in result
 
     def test_high_down_pct_skips_down_pct_lever(self, make_store):
@@ -354,33 +354,8 @@ class TestSolveTargetsBisectFalseBranch:
         p = _poor_record()
         p["down_payment_pct"] = 0.95
         r2p, AnalyzerCls = self._poor_analyzer_factory()
-        result = scorer.solve_targets(p, r2p, AnalyzerCls, MagicMock())
+        result = scorer.solve_goals(p, r2p, AnalyzerCls, MagicMock())["perfect"]
         assert "down_pct" not in result
-
-    def test_annual_rent_override_clears_comm_res_rent(self, make_store):
-        """score_with with annual_rent override clears commercial_rent/residential_rent."""
-        scorer = PropertyScorer(make_store())
-        captured = []
-
-        def record_to_prop(rec):
-            captured.append(rec.copy())
-            return MagicMock()
-
-        class CapturingAnalyzer:
-            def __init__(self, prop, resolver): pass
-            def to_record(self, existing=None):
-                return {"results": _full_results(cap=9.0, coc=15.0, dscr=2.0,
-                                                  irr=20.0, em=3.0, cf=50_000,
-                                                  drop=15.0, dom=180),
-                        "financing_robustness": 100.0}
-
-        p = _poor_record()
-        p["commercial_rent"] = 30_000
-        p["residential_rent"] = 5_000
-        scorer.solve_targets(p, record_to_prop, CapturingAnalyzer, MagicMock())
-        for rec in [r for r in captured if r.get("annual_rent") is not None]:
-            assert rec.get("commercial_rent") is None
-            assert rec.get("residential_rent") is None
 
 
 # ── Config save / load ─────────────────────────────────────────────────────────

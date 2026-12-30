@@ -1,10 +1,9 @@
-import copy
 from analysis.metrics.returns import METRIC_MARKET_STALENESS
 from analysis.metrics.income import INCOME_METRIC_NAMES
-from analysis.underwriting_config import load_underwriting_config
+from analysis.underwriting_config import cap_rate_risk_threshold, load_underwriting_config
 from analysis.screener_config import load_screener_config
 from analysis.financing_config import resolve_financing, mixed_use_commercial_gfa_share
-from analysis import dscr_warning
+from scoring.target_solver import TargetSolver
 
 METRIC_SELLER_BLEED = "Seller Bleed"
 
@@ -324,8 +323,7 @@ class PropertyScorer:
         # or a big price cut.
         underwriting_cfg = load_underwriting_config()
         verified_income_pct = p.get("verified_income_pct")
-        cap_rate_risk_threshold = underwriting_cfg["cap_rate_risk_threshold_pct"]
-        cap_rate_flagged = cap_rate > cap_rate_risk_threshold
+        cap_rate_flagged = cap_rate > cap_rate_risk_threshold(p.get("property_type"))
         # Income confidence is an INCOME-only axis — it must not be gated on cap
         # rate. Cap-rate risk already gets its own direct, graduated haircut
         # (see IncomeConfidenceMetrics); folding it in here would penalize it a
@@ -524,8 +522,6 @@ class PropertyScorer:
             # Axis 2 — reported next to the quality score, never subtracted from it.
             "market_risk": market_risk,
             "income_confidence": p.get("income_confidence"),
-            # Display only — never an input to the score above.
-            "dscr_warning": dscr_warning.assess(p),
             "ramps": {"cap_rate": list(cap_ramp), "coc": thresholds.get("CoCR"),
                       "dscr": thresholds.get("DSCR"), "irr": thresholds.get("IRR"),
                       "em": thresholds.get("Equity Multiple"),
@@ -550,88 +546,11 @@ class PropertyScorer:
             "deal_context_read":       deal_context_read,
         }
 
-    def solve_targets(self, p: dict, record_to_prop_fn, analyzer_class, resolver) -> dict:
+    def solve_goals(self, p: dict, record_to_prop_fn, analyzer_class, resolver) -> dict:
+        """The single change that lifts this listing to a green score or to 100 (see
+        scoring/target_solver.py): {"perfect": {...}, "green": {...}, "best": {...} | None}.
+
+        Takes callbacks for property construction and analysis since those live in the ui
+        and analysis layers respectively.
         """
-        Binary-search each lever (price, rent, rate, down_pct) for the value
-        that would push the score to 100.  Returns {lever: target_value}.
-
-        Requires callbacks for property construction and analysis since those
-        live in ui and analysis layers respectively.
-        """
-        base = self.score_property(p)
-        if base["score"] is None or base["score"] >= 99.5:
-            return {}
-
-        def score_with(overrides: dict) -> float:
-            rec = copy.deepcopy(p)
-            rec.update(overrides)
-            if "annual_rent" in overrides:
-                rec["commercial_rent"]  = None
-                rec["residential_rent"] = None
-            try:
-                prop     = record_to_prop_fn(rec)
-                analyzer = analyzer_class(prop, resolver)
-                new_rec  = analyzer.to_record(existing=rec)
-                # Carry BOTH the re-scored results and the recomputed robustness
-                # sub-score (Fix 6) so the lever search reflects financing fragility.
-                rec.update({k: v for k, v in new_rec.items()
-                            if k in ("results", "financing_robustness")})
-                return self.score_property(rec).get("score") or 0.0
-            except Exception:
-                return 0.0
-
-        def bisect_lever(key, lo, hi, final, n=60, invert=False):
-            """The target for ``key``: ``final`` turns a raw value into the rounded target,
-            or None when it is too close to today's value to report. The answer always lies
-            between lo and hi and ``final`` only steps one way, so once both ends give the
-            same target further halving cannot change it."""
-            for _ in range(n):
-                if final(lo) == final(hi):
-                    break
-                mid = (lo + hi) / 2
-                s   = score_with({key: mid})
-                if s >= 99.5:
-                    lo = mid if invert else (lo, hi := mid)[0]
-                else:
-                    hi = mid if invert else (lo := mid, hi)[1]
-            return final((lo + hi) / 2)
-
-        base_price = p.get("asking_price", 0)
-        base_rent  = (p.get("commercial_rent") or 0) + (p.get("residential_rent") or 0)
-        base_rate  = p.get("interest_rate", 0.045)
-        base_dp    = p.get("down_payment_pct", 0.20)
-        targets    = {}
-
-        if base_price > 0:
-            lo_p, hi_p = base_price * 0.10, base_price
-            if score_with({"asking_price": lo_p}) >= 99.5:
-                t = bisect_lever("asking_price", lo_p, hi_p, invert=True, final=lambda v:
-                                 round(v / 1000) * 1000 if v < base_price * 0.999 else None)
-                if t is not None:
-                    targets["price"] = t
-
-        if base_rent > 0:
-            lo_r, hi_r = base_rent, base_rent * 5
-            if score_with({"annual_rent": hi_r}) >= 99.5:
-                t = bisect_lever("annual_rent", lo_r, hi_r, final=lambda v:
-                                 round(v / 100) * 100 if v > base_rent * 1.001 else None)
-                if t is not None:
-                    targets["rent"] = t
-
-        if base_rate > 0:
-            lo_i, hi_i = 0.005, base_rate
-            if score_with({"interest_rate": lo_i}) >= 99.5:
-                t = bisect_lever("interest_rate", lo_i, hi_i, invert=True, final=lambda v:
-                                 round(v * 10000) / 10000 if v < base_rate * 0.999 else None)
-                if t is not None:
-                    targets["rate"] = t
-
-        if base_dp < 0.95:
-            lo_d, hi_d = base_dp, 0.95
-            if score_with({"down_payment_pct": hi_d}) >= 99.5:
-                t = bisect_lever("down_payment_pct", lo_d, hi_d, final=lambda v:
-                                 round(v * 1000) / 1000 if v > base_dp * 1.001 else None)
-                if t is not None:
-                    targets["down_pct"] = t
-
-        return targets
+        return TargetSolver(self, p, record_to_prop_fn, analyzer_class, resolver).solve()

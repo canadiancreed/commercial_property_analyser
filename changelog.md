@@ -6,6 +6,52 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [6.3.0] — 2026-12-29
+
+### Changed
+
+- **The scoring ceilings are higher, so the best listings can be told apart.** 89 of 544
+  active listings reached a raw 100, and the confidence reduction then ranked higher cap
+  rates *lower*. Every Cap Rate ceiling goes up 2 points (Multi-Family and Residential 8.3,
+  Mixed-Use 9.0, Industrial 9.5, Retail 9.8, no type 10.1, Retail-Office 10.8, Office 11.8,
+  Hotel 12.0), CoCR 12 → 20 and IRR 18 → 25. Floors and weights are unchanged. Report card
+  colours follow the new ceilings.
+- **The cap rate above which a listing loses points now depends on its type.** At a flat 10% an
+  office, retail or hotel lost points before it could earn full marks on its own loan terms. The
+  limits are 11 (Multi-Family, Residential, Mixed-Use, Industrial, no type), 12 (Retail), 13.5
+  (Office, Retail-Office) and 14.5 (Hotel), in the `underwriting` settings.
+- On the live data, active listings at 100 go from 21 to 6, at 90 or more from 111 to 72, and
+  the median from 22 to 15.
+
+### Added
+
+- **"What would make this green (75+)?"** on a property's details, above the 100/100 section:
+  the price, rent, interest rate or down payment that would get there on its own.
+- **Every listing now shows a way to 100, and what is in the way.** When no price, rent or loan
+  change is enough on its own, the details show the combination of price, rent and construction
+  that is. Loan terms are never pushed past what lenders offer for the type.
+
+### Removed
+
+- **The DSCR warning** on Investment report cards, with its two settings.
+
+### Fixed
+
+- **Targets that did not reach the score they promised.** The search ignored the points a
+  listing loses once its cap rate passes its limit, and rounded towards today's value. Every target
+  is now re-scored as if it had been typed in before it is shown.
+- **Interest rate and down payment targets never appeared**, because the search always used the
+  figures from Settings.
+- **No rent target on listings whose rents were typed in.**
+
+### Upgrade
+
+- Schema v12 changes the saved ceilings, adds the cap rate limits and drops the DSCR warning's
+  settings. The database is copied first. A ceiling edited in Settings is kept. Every property is
+  re-analysed once.
+
+---
+
 ## [6.2.0] — 2026-12-29
 
 ### Changed

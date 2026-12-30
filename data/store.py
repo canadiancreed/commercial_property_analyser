@@ -190,7 +190,7 @@ def _migrate_v9_construction_loan_to_cost(conn) -> None:
 
 def _migrate_v10_type_cap_rates_and_nnn_rule(conn) -> None:
     """v6.1.0: Cap Rate is scored on a floor/ceiling per property type, the NNN ratio needs
-    the listing's own rent, and mortgage cover (DSCR) gets a two-level warning.
+    the listing's own rent, and property scoring gets new weights.
 
     By the owner's decision the saved settings are SET to the shipped values, not merely
     backfilled: expense ratios (warning ranges and source notes are left alone), the
@@ -201,7 +201,7 @@ def _migrate_v10_type_cap_rates_and_nnn_rule(conn) -> None:
     Stored results still reflect the old rules, so a one-time re-analysis is requested when
     any listing carries results."""
     from data import seeds
-    _migrate_v6_backfill_config_keys(conn)      # adds cap_rate_thresholds + the DSCR lines
+    _migrate_v6_backfill_config_keys(conn)      # adds cap_rate_thresholds
     now = date.today().isoformat()
 
     def update(name, change):
@@ -261,6 +261,64 @@ def _migrate_v11_market_growth_steps(conn) -> None:
     growth in both directions). Additive only. Market Risk is worked out when a listing is
     shown, so no re-analysis is needed."""
     _migrate_v6_backfill_config_keys(conn)
+
+
+# The ceilings v12 replaces: score_weights ramps as shipped by v6.1.0.
+_V12_OLD_RAMPS = {"CoCR": [0.0, 12.0], "IRR": [6.0, 18.0]}
+_V12_OLD_CAP_RATES = {
+    "multi-family": [3.8, 6.3], "residential": [3.8, 6.3], "mixed-use": [4.5, 7.0],
+    "industrial": [5.0, 7.5], "retail": [5.3, 7.8], "untyped": [5.6, 8.1],
+    "retail-office": [6.3, 8.8], "office": [7.3, 9.8], "hotel": [7.5, 10.0],
+}
+
+
+def _migrate_v12_raise_scoring_ceilings(conn) -> None:
+    """v6.3.0: raise the Cap Rate, CoCR and IRR scoring ceilings, which so many listings
+    passed that the top of the list could not be ranked. Only a pair still at its v6.1.0
+    value is changed; one edited in Settings is kept. Also drops the two settings of the
+    removed DSCR warning, and adds the cap rate limit per type
+    (`underwriting.cap_rate_risk_threshold_by_type`). The points lost above that limit are
+    stored with each analysis, so a one-time re-analysis is requested."""
+    from data import seeds
+    _migrate_v6_backfill_config_keys(conn)
+    if conn.execute("SELECT 1 FROM properties LIMIT 1").fetchone():
+        reason = "the cap rate limit now depends on the property type"
+        row = conn.execute("SELECT value FROM meta WHERE key = ?",
+                           (REANALYSIS_PENDING_KEY,)).fetchone()
+        if row and row[0]:                      # an earlier step in this upgrade asked too
+            reason = f"{row[0]}; {reason}"
+        conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                     (REANALYSIS_PENDING_KEY, reason))
+
+    def read(name):
+        row = conn.execute("SELECT json FROM config WHERE name = ?", (name,)).fetchone()
+        try:
+            doc = json.loads(row[0]) if row else None   # absent: seeded whole on first read
+        except ValueError:
+            return None                                 # unreadable — left for the loader
+        return doc if isinstance(doc, dict) else None
+
+    def write(name, doc):
+        conn.execute("UPDATE config SET json = ?, updated_at = ? WHERE name = ?",
+                     (json.dumps(doc, ensure_ascii=False), date.today().isoformat(), name))
+
+    screener = read("screener")
+    if screener is not None:
+        for key in ("dscr_warning_uncovered", "dscr_warning_thin"):
+            screener.pop(key, None)
+        write("screener", screener)
+
+    doc = read("score_weights")
+    if doc is None:
+        return
+    new = seeds.CONFIG_DEFAULTS["score_weights"]
+    for section, old in (("thresholds", _V12_OLD_RAMPS),
+                         ("cap_rate_thresholds", _V12_OLD_CAP_RATES)):
+        saved = doc.get(section) or {}
+        for key, pair in old.items():
+            if saved.get(key) == pair:
+                saved[key] = list(new[section][key])
+    write("score_weights", doc)
 
 
 class DataStore:
@@ -746,10 +804,13 @@ class DataStore:
     #        `underwriting` settings and flag a one-time re-analysis when any listing
     #        carries a construction cost.
     #   v10 — (v6.1.0) set the saved expense ratios and property-scoring settings to the
-    #        owner's new values (Cap Rate scored per type), add the DSCR-warning lines, and
+    #        owner's new values (Cap Rate scored per type), and
     #        flag a one-time re-analysis (NNN ratio now needs the listing's own rent).
     #   v11 — (v6.2.0) backfill `underwriting.liquidity_growth_steps`.
-    SCHEMA_VERSION = 11
+    #   v12 — (v6.3.0) raise the Cap Rate, CoCR and IRR scoring ceilings (pairs edited in
+    #        Settings are kept), drop the removed DSCR warning's settings, add the cap rate
+    #        limit per type and flag a one-time re-analysis.
+    SCHEMA_VERSION = 12
     _MIGRATIONS = {   # {target_version: callable(conn)} — tables auto-create; seeding is lazy
         4: _migrate_v4_fix_city_distance_keys,
         5: _migrate_v5_fix_rent_city_keys,
@@ -758,6 +819,7 @@ class DataStore:
         9: _migrate_v9_construction_loan_to_cost,
         10: _migrate_v10_type_cap_rates_and_nnn_rule,
         11: _migrate_v11_market_growth_steps,
+        12: _migrate_v12_raise_scoring_ceilings,
     }
 
     def _connect(self) -> sqlite3.Connection:

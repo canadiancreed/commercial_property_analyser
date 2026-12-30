@@ -544,10 +544,9 @@ async def open_report(idx: int):
     try:
         with store.read_snapshot():
             scored  = scorer.score_property(p)
-            targets = scorer.solve_targets(
+            goals   = scorer.solve_goals(
                 p, record_to_prop, CommercialPropertyAnalyzer, resolver)
-        row  = build_report_row(p, scored, targets)
-        row["dscr_warning"] = None   # shown on the full Investment report only, not here
+        row  = build_report_row(p, scored, goals)
         html = prop_rpt.render([row])
         out  = REPORTS_DIR / f"report_{idx}.html"
         out.write_text(html, encoding="utf-8")
@@ -1102,15 +1101,15 @@ async def open_url_import():
 # ── Page 3: portfolio-wide reports (reuse the production HTML generators) ──────
 # Every generator already exposes render()->str, and the row shapes come from the
 # same build_report_row() the CLI uses. Reports that need lever-solving targets
-# (investment, negotiation) call solve_targets per property; the rest don't.
+# (investment, negotiation) call solve_goals per property; the rest don't.
 def _rows_with_targets(with_rule_impacts: bool = False) -> list:
     rows = []
     for p in store.load_properties():
         scored  = scorer.score_property(p)
-        targets = scorer.solve_targets(p, record_to_prop, CommercialPropertyAnalyzer, resolver)
+        goals   = scorer.solve_goals(p, record_to_prop, CommercialPropertyAnalyzer, resolver)
         impacts = (property_impacts(p, resolver, scorer, CommercialPropertyAnalyzer,
                                     scored.get("score")) if with_rule_impacts else None)
-        rows.append(build_report_row(p, scored, targets, impacts))
+        rows.append(build_report_row(p, scored, goals, impacts))
     return rows
 
 

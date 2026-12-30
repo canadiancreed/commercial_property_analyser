@@ -2,7 +2,7 @@ from typing import Optional
 from models.report_row import ReportRow
 from analysis.metrics.grader import Grader
 from analysis import expense_ratio_config
-from analysis.underwriting_config import load_underwriting_config
+from analysis.underwriting_config import cap_rate_risk_threshold, load_underwriting_config
 
 
 INCOME_METRIC_NAMES: frozenset = frozenset({
@@ -43,7 +43,7 @@ class IncomeMetrics:
         self.oer_ratio      = (self.est_expenses / self.egi) * 100 if self.egi else 0.0
         self.entry_cap      = self.est_noi / self._cost_basis
         self._prop          = prop
-        self._cap_rate_risk_threshold = load_underwriting_config()["cap_rate_risk_threshold_pct"]
+        self._cap_rate_risk_threshold = cap_rate_risk_threshold(prop.property_type)
         self.cap_rate_flagged = self.cap_rate > self._cap_rate_risk_threshold
 
     def _expense_value(self) -> str:
@@ -119,7 +119,7 @@ class IncomeMetrics:
                       Grader.grade(self.cap_rate, 7.5, 5.5)),
             ReportRow(
                 "  Cap Rate Risk Check",
-                (f"Above {self._cap_rate_risk_threshold:.1f}% regional norm"
+                (f"Above {self._cap_rate_risk_threshold:.1f}% limit for its type"
                  if self.cap_rate_flagged else "Within normal range"),
                 ("CAUTION: verify underlying risk (illiquidity, vacancy, value erosion)"
                  if self.cap_rate_flagged else "OK"),
@@ -206,7 +206,8 @@ class IncomeConfidenceMetrics:
     """
 
     def __init__(self, total_income: float, verified_income: float,
-                 imputed_lines: list, cap_rate: Optional[float] = None):
+                 imputed_lines: list, cap_rate: Optional[float] = None,
+                 property_type: Optional[str] = None):
         cfg = load_underwriting_config()
         self.total_income   = total_income
         self.verified_income = verified_income
@@ -230,7 +231,7 @@ class IncomeConfidenceMetrics:
         # Graduated (not a binary cliff): scales linearly with how far the cap
         # rate exceeds the risk threshold, then flattens at a bounded max so no
         # single cap rate — however high — can annihilate the score.
-        threshold = cfg["cap_rate_risk_threshold_pct"]
+        threshold = cap_rate_risk_threshold(property_type)
         self.cap_rate_flagged = cap_rate is not None and cap_rate > threshold
         cap_rate_haircut = 0.0
         if cap_rate is not None and cap_rate > threshold:

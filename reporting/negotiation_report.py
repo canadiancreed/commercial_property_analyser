@@ -109,7 +109,7 @@ class NegotiationReportGenerator:
   <div class="header-meta">Active listings · {len(deals)} scored · {stamp}</div>
   <div class="note">Each target is the single lever value that alone would lift the deal to a
   perfect score — the price to negotiate down to, the rent it would need, a refinance rate, or a
-  larger down payment. "Room" beside Target Price is how far below today's asking it sits.</div>
+  larger down payment. A dash means that change alone cannot get there. "Room" beside Target Price is how far below today's asking it sits.</div>
   <div class="filters">
     <div class="filter-group">
       <label>Min Score</label>
