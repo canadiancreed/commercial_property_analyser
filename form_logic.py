@@ -122,7 +122,8 @@ def rent_prefills(draft, record):
         if ("residential_rent" in draft or record.get("residential_rent_user_entered")) else None
     has_component = bool(record.get("commercial_rent")) or bool(record.get("residential_rent"))
     annual = prefill_value("annual_rent", draft, record) if "annual_rent" in draft \
-        else (None if has_component else prefill_value("annual_rent", draft, record))
+        else (None if has_component and not record.get("annual_rent_user_entered")
+              else prefill_value("annual_rent", draft, record))
     return {"commercial_rent": comm, "residential_rent": res, "annual_rent": annual}
 
 
@@ -552,6 +553,7 @@ def build_property_input(values, fin):
         # for unit-less properties. (`floors` is a building-wide attribute, not residential-only.)
         unit_mix=um,
         annual_rent=_fv(values, "annual_rent"),
+        annual_rent_user_entered=bool(_fv(values, "annual_rent")),
         commercial_rent=comm_rent, commercial_rent_user_entered=comm_rent is not None,
         residential_rent=res_rent, residential_rent_user_entered=res_rent is not None,
         expense_ratio=pct("expense_ratio"), vacancy_rate=pct("vacancy_rate"),

@@ -148,13 +148,15 @@ class TestExpenseRatioDefaults:
     # ── NNN lease overrides property type ────────────────────────────────────
 
     def test_nnn_lease_overrides_hotel_default(self):
-        """NNN lease must win over property-type default, even for hotels."""
-        prop = self._prop(property_type="Hotel", lease_type="NNN")
+        """NNN with the listing's own rent wins over the type default, even for hotels."""
+        prop = self._prop(property_type="Hotel", lease_type="NNN",
+                          commercial_rent=60_000, commercial_rent_user_entered=True)
         assert prop.expense_ratio_applied == pytest.approx(self._cfg()["nnn"])
         assert prop.expense_ratio_source == "NNN lease"
 
     def test_nnn_lease_overrides_office_default(self):
-        prop = self._prop(property_type="Office", lease_type="NNN")
+        prop = self._prop(property_type="Office", lease_type="NNN",
+                          commercial_rent=60_000, commercial_rent_user_entered=True)
         assert prop.expense_ratio_applied == pytest.approx(self._cfg()["nnn"])
 
     # ── explicit value is never overridden ────────────────────────────────────

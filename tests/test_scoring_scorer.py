@@ -57,7 +57,7 @@ class TestConfig:
         assert cfg["weights"]["Price Drop"] == 0.0
         assert cfg["weights"]["DOM"] == 0.0
         total = sum(cfg["weights"].values())
-        assert total == pytest.approx(0.92, abs=0.001)
+        assert total == pytest.approx(1.0, abs=0.001)
 
 
 # ── score_property ─────────────────────────────────────────────────────────────
@@ -79,7 +79,7 @@ class TestScoreProperty:
         store = make_store()
         store.save_city_distance("Ottawa", {"distance_km": 0, "nearest_centre": "Ottawa"})
         result = PropertyScorer(store).score_property(
-            _scored_record(cap=9.0, coc=15.0, dscr=2.0, irr=20.0, em=3.0, cf=50_000,
+            _scored_record(cap=11.0, coc=20.0, dscr=2.0, irr=25.0, em=3.0, cf=50_000,
                            drop=15.0, dom=180, robustness=100.0))
         assert result["score"] >= 95.0
 
@@ -208,12 +208,12 @@ class TestGeoData:
         assert PropertyScorer(make_store()).load_city_demographics() == {}
 
 
-# ── solve_targets ─────────────────────────────────────────────────────────────
+# ── solve_goals ─────────────────────────────────────────────────────────────
 
 class TestSolveTargets:
     def test_returns_empty_when_no_score(self, make_store):
         scorer = PropertyScorer(make_store())
-        result = scorer.solve_targets({"results": []}, lambda x: None, None, None)
+        result = scorer.solve_goals({"results": []}, lambda x: None, None, None)["perfect"]
         assert result == {}
 
     def test_returns_empty_when_score_perfect(self, make_store):
@@ -222,11 +222,11 @@ class TestSolveTargets:
                            cf=50_000, drop=15.0, dom=180)
         from unittest.mock import patch
         with patch.object(scorer, "score_property", return_value={"score": 100.0}):
-            result = scorer.solve_targets(p, None, None, None)
+            result = scorer.solve_goals(p, None, None, None)["perfect"]
         assert result == {}
 
-    def test_solve_targets_calls_analyzer(self, make_store):
-        """solve_targets should run binary search and return price/rent targets."""
+    def test_solve_goals_calls_analyzer(self, make_store):
+        """solve_goals should run binary search and return price/rent targets."""
         scorer = PropertyScorer(make_store())
         p = _scored_record(cap=3.0, coc=1.0, dscr=0.8, irr=2.0, em=0.9,
                            cf=-5000, drop=0.0, dom=10)
@@ -248,7 +248,7 @@ class TestSolveTargets:
         ]}
         mock_analyzer.return_value = mock_analyzer_instance
 
-        result = scorer.solve_targets(p, lambda rec: mock_prop, mock_analyzer, MagicMock())
+        result = scorer.solve_goals(p, lambda rec: mock_prop, mock_analyzer, MagicMock())["perfect"]
         assert isinstance(result, dict)
 
 

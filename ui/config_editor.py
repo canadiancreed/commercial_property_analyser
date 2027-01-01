@@ -2,6 +2,7 @@
 import os
 
 from analysis.financing_config import load_financing_config, save_financing_config
+from scoring.scorer import CAP_RATE_BY_TYPE, default_cap_rate_ramps
 
 
 class ConfigEditorMixin:
@@ -102,6 +103,25 @@ class ConfigEditorMixin:
             else:
                 print("  Not applied yet — run 'r' (re-analyze all) when ready.")
 
+    @staticmethod
+    def _edit_cap_rate_types(cfg):
+        """Edit the Cap Rate floor / ceiling of each property type in ``cfg`` (in place)."""
+        ramps = {k: list(v) for k, v in
+                 (cfg.get(CAP_RATE_BY_TYPE) or default_cap_rate_ramps()).items()}
+        print("  Floor and ceiling per property type — e.g. 5.3 7.8, Enter to keep.")
+        for key, (lo, hi) in ramps.items():
+            raw = input(f"    {'no type' if key == 'untyped' else key:<14} ({lo} / {hi}): ").strip()
+            if not raw:
+                continue
+            try:
+                new_lo, new_hi = (float(x) for x in raw.replace("/", " ").split())
+                if new_lo >= new_hi:
+                    raise ValueError
+                ramps[key] = [new_lo, new_hi]
+            except ValueError:
+                print("    Invalid — enter a floor and a higher ceiling. Unchanged.")
+        cfg[CAP_RATE_BY_TYPE] = ramps
+
     def _edit_score_config(self):
         DESCRIPTIONS = {
             "Cap Rate":        "NOI / (asking + construction)  —  higher is better",
@@ -129,7 +149,8 @@ class ConfigEditorMixin:
             keys = list(weights.keys())
             for i, k in enumerate(keys, 1):
                 w      = weights[k]
-                lo, hi = thresholds.get(k, [0, 1])
+                lo, hi = (("by type", "by type") if k == "Cap Rate"
+                          else thresholds.get(k, [0, 1]))
                 pct    = f"{w*100:.0f}%"
                 print(f"  {i:<3} {k:<18} {pct:>7}  {lo:>9}  {hi:>9}  {DESCRIPTIONS.get(k,'')}")
             print(self.DIVIDER)
@@ -158,7 +179,8 @@ class ConfigEditorMixin:
                 print("  Invalid choice.")
                 continue
             k      = keys[idx]
-            lo, hi = thresholds[k]
+            by_type = k == "Cap Rate"
+            lo, hi = (None, None) if by_type else thresholds.setdefault(k, [0, 1])
             w      = weights[k]
             print(f"\n  Editing: {k}")
             print(f"  {DESCRIPTIONS.get(k,'')}")
@@ -171,6 +193,12 @@ class ConfigEditorMixin:
                     weights[k] = round(new_w, 4)
                 except ValueError:
                     print("  Invalid — weight unchanged.")
+            if by_type:
+                cfg["weights"] = weights
+                self._edit_cap_rate_types(cfg)
+                self._scorer.save_config(cfg)
+                print("  Saved.")
+                continue
             raw = input(f"  Floor (currently {lo}, score=0 at this value, Enter to keep): ").strip()
             if raw:
                 try:

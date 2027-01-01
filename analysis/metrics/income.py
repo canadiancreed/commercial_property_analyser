@@ -2,7 +2,7 @@ from typing import Optional
 from models.report_row import ReportRow
 from analysis.metrics.grader import Grader
 from analysis import expense_ratio_config
-from analysis.underwriting_config import load_underwriting_config
+from analysis.underwriting_config import cap_rate_risk_threshold, load_underwriting_config
 
 
 INCOME_METRIC_NAMES: frozenset = frozenset({
@@ -43,7 +43,7 @@ class IncomeMetrics:
         self.oer_ratio      = (self.est_expenses / self.egi) * 100 if self.egi else 0.0
         self.entry_cap      = self.est_noi / self._cost_basis
         self._prop          = prop
-        self._cap_rate_risk_threshold = load_underwriting_config()["cap_rate_risk_threshold_pct"]
+        self._cap_rate_risk_threshold = cap_rate_risk_threshold(prop.property_type)
         self.cap_rate_flagged = self.cap_rate > self._cap_rate_risk_threshold
 
     def _expense_value(self) -> str:
@@ -56,7 +56,8 @@ class IncomeMetrics:
     def _expense_grade(self) -> str:
         p     = self._prop
         ratio = p.expense_ratio_applied
-        bounds = expense_ratio_config.range_for(p.property_type, p.lease_type)
+        bounds = expense_ratio_config.range_for(p.property_type, p.lease_type,
+                                                p.has_own_commercial_rent)
         if bounds is None:
             return "INFO"
         lo, hi = bounds
@@ -67,8 +68,18 @@ class IncomeMetrics:
         return "GOOD"
 
     def _oer_grade(self) -> str:
-        if self._prop.lease_type.upper() == "NNN":
+        """Graded against the type's own typical range (Settings), so a 27% industrial or
+        65% hotel ratio is not marked down for missing one all-types band. FAIR is up to
+        5 points outside the range. A type with no range (Mixed-Use) keeps the generic band."""
+        p = self._prop
+        own = p.has_own_commercial_rent
+        if self._rollup is None and expense_ratio_config.uses_nnn(p.property_type, p.lease_type, own):
             return "GOOD" if self.oer_ratio <= 15 else "FAIR" if self.oer_ratio <= 25 else "POOR"
+        bounds = (expense_ratio_config.range_for(p.property_type, p.lease_type, own)
+                  if self._rollup is None else None)
+        if bounds is not None:
+            lo, hi, r = bounds[0] * 100, bounds[1] * 100, round(self.oer_ratio, 4)
+            return "GOOD" if lo <= r <= hi else "FAIR" if lo - 5 <= r <= hi + 5 else "POOR"
         return "GOOD" if 35 <= self.oer_ratio <= 45 else "FAIR" if 30 <= self.oer_ratio <= 50 else "POOR"
 
     def _vacancy_value(self) -> str:
@@ -98,7 +109,8 @@ class IncomeMetrics:
               [ReportRow("Vacancy Rate", self._vacancy_value(), self._vacancy_grade())]),
             ReportRow("Effective Gross Income", f"${self.egi:,.2f}",      "INFO"),
             (ReportRow("Expense Ratio",
-                       f"{self._rollup.blended_expense_ratio * 100:.2f}% (blended)", "INFO")
+                       f"{self._rollup.blended_expense_ratio * 100:.2f}% "
+                       f"({'override' if self._rollup.overridden else 'blended'})", "INFO")
              if self._rollup is not None else
              ReportRow("Expense Ratio", self._expense_value(), self._expense_grade())),
             ReportRow("NOI",              f"${self.est_noi:,.2f}",
@@ -107,7 +119,7 @@ class IncomeMetrics:
                       Grader.grade(self.cap_rate, 7.5, 5.5)),
             ReportRow(
                 "  Cap Rate Risk Check",
-                (f"Above {self._cap_rate_risk_threshold:.1f}% regional norm"
+                (f"Above {self._cap_rate_risk_threshold:.1f}% limit for its type"
                  if self.cap_rate_flagged else "Within normal range"),
                 ("CAUTION: verify underlying risk (illiquidity, vacancy, value erosion)"
                  if self.cap_rate_flagged else "OK"),
@@ -126,7 +138,9 @@ class MixedUseComponents:
     residential tenants, so a net/NNN tag can only describe the COMMERCIAL lease.
     This splits the rollup by component and applies the lease tag to the
     commercial expense-ratio lookup alone; the residential component always uses
-    the residential default, no matter the tag. That guard is the point of the
+    the residential default, no matter the tag. The tag counts only when the listing
+    has its own commercial rent (``own_comm_rent``): the city average is gross. A
+    per-listing ``override`` replaces both component ratios. That guard is the point of the
     class. EGI / opex / NOI here become the figures the rest of the card derives
     from (cap, DSCR, cash flow, BEO, financing) — unchanged downstream.
     """
@@ -134,7 +148,8 @@ class MixedUseComponents:
     def __init__(self, comm_gpr: float, res_gpr: float, lease_type: str, *,
                  comm_vacancy: float, res_vacancy: float,
                  comm_gross_ratio: float, comm_nnn_ratio: float, res_ratio: float,
-                 majority_threshold: float, commercial_lease_expiry: Optional[str] = None):
+                 majority_threshold: float, commercial_lease_expiry: Optional[str] = None,
+                 own_comm_rent: bool = False, override: Optional[float] = None):
         self.comm_gpr = comm_gpr or 0.0
         self.res_gpr  = res_gpr or 0.0
         self.gpr      = self.comm_gpr + self.res_gpr
@@ -143,9 +158,13 @@ class MixedUseComponents:
         self.res_egi  = self.res_gpr * (1 - res_vacancy)
         self.egi      = self.comm_egi + self.res_egi
 
-        self._is_nnn    = (lease_type or "").strip().upper() == "NNN"
-        self.comm_ratio = comm_nnn_ratio if self._is_nnn else comm_gross_ratio
-        self.res_ratio  = res_ratio                       # ALWAYS residential default
+        self._is_nnn    = expense_ratio_config.uses_nnn("mixed-use", lease_type, own_comm_rent)
+        self.overridden = override is not None
+        if self.overridden:
+            self.comm_ratio = self.res_ratio = override
+        else:
+            self.comm_ratio = comm_nnn_ratio if self._is_nnn else comm_gross_ratio
+            self.res_ratio  = res_ratio                   # never reduced by the lease tag
         self.comm_opex  = self.comm_egi * self.comm_ratio
         self.res_opex   = self.res_egi * self.res_ratio
         self.total_opex = self.comm_opex + self.res_opex
@@ -187,7 +206,8 @@ class IncomeConfidenceMetrics:
     """
 
     def __init__(self, total_income: float, verified_income: float,
-                 imputed_lines: list, cap_rate: Optional[float] = None):
+                 imputed_lines: list, cap_rate: Optional[float] = None,
+                 property_type: Optional[str] = None):
         cfg = load_underwriting_config()
         self.total_income   = total_income
         self.verified_income = verified_income
@@ -211,7 +231,7 @@ class IncomeConfidenceMetrics:
         # Graduated (not a binary cliff): scales linearly with how far the cap
         # rate exceeds the risk threshold, then flattens at a bounded max so no
         # single cap rate — however high — can annihilate the score.
-        threshold = cfg["cap_rate_risk_threshold_pct"]
+        threshold = cap_rate_risk_threshold(property_type)
         self.cap_rate_flagged = cap_rate is not None and cap_rate > threshold
         cap_rate_haircut = 0.0
         if cap_rate is not None and cap_rate > threshold:

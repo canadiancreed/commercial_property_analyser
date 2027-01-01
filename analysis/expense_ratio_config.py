@@ -10,9 +10,12 @@ per-listing override (``expense_ratio``), which is honoured and labelled as such
 
 Resolution order:
   1. the listing's own override, if one was entered;
-  2. the NNN ratio, for a listing tagged NNN — except Multi-Family / Residential
-     (Ontario RTA 2006: residential maintenance obligations are non-waivable, so a
-     net lease tag can only describe a commercial lease);
+  2. the NNN ratio, for a listing tagged NNN that has its OWN commercial rent — a rent
+     entered on a listing tagged NNN is taken as net. A tagged listing priced at the
+     city average ignores the tag: city averages are gross, so the landlord's costs are
+     still inside that rent. Never Multi-Family / Residential (Ontario RTA 2006:
+     residential maintenance obligations are non-waivable, so a net lease tag can only
+     describe a commercial lease);
   3. the ratio for the listing's property type;
   4. the 'untyped' ratio, for a listing with no type yet (or a type with no entry).
 
@@ -29,6 +32,8 @@ _REQUIRED_KEYS = ("by_type", "nnn", "untyped", "ranges")
 
 # Types whose expense ratio a NNN lease tag must not collapse (see module docstring).
 RESIDENTIAL_TYPES = frozenset({"multi-family", "residential"})
+
+MIXED_USE_TYPES = frozenset({"mixed-use", "mixed_use"})
 
 _store = None
 _cache = None
@@ -107,8 +112,11 @@ def _type_key(property_type) -> str:
     return (property_type or "").strip().lower()
 
 
-def _is_nnn(property_type, lease_type) -> bool:
-    return ((lease_type or "").strip().upper() == "NNN"
+def uses_nnn(property_type, lease_type, own_rent) -> bool:
+    """True when the NNN ratio applies: tagged NNN, a commercial type, and the listing
+    has its own (net) commercial rent rather than the gross city average."""
+    return (bool(own_rent)
+            and (lease_type or "").strip().upper() == "NNN"
             and _type_key(property_type) not in RESIDENTIAL_TYPES)
 
 
@@ -130,11 +138,13 @@ class ExpenseRatioResolution:
         return "no type set"
 
 
-def resolve(property_type, lease_type=None, override=None) -> ExpenseRatioResolution:
-    """The expense ratio to apply to a listing, and where it came from."""
+def resolve(property_type, lease_type=None, override=None,
+            own_rent=False) -> ExpenseRatioResolution:
+    """The expense ratio to apply to a listing, and where it came from. ``own_rent`` says
+    the listing has its own commercial rent (see ``uses_nnn``)."""
     cfg = load_expense_ratio_config()
     key = _type_key(property_type)
-    nnn = _is_nnn(property_type, lease_type)
+    nnn = uses_nnn(property_type, lease_type, own_rent)
     range_key = "nnn" if nnn else (key if key in cfg["by_type"] else None)
     if override is not None:
         return ExpenseRatioResolution(float(override), "override", range_key)
@@ -145,9 +155,9 @@ def resolve(property_type, lease_type=None, override=None) -> ExpenseRatioResolu
     return ExpenseRatioResolution(cfg["untyped"], "untyped", None)
 
 
-def default_for(property_type, lease_type=None) -> float:
+def default_for(property_type, lease_type=None, own_rent=False) -> float:
     """The Settings ratio for a type / lease, ignoring any per-listing override."""
-    return resolve(property_type, lease_type).rate
+    return resolve(property_type, lease_type, own_rent=own_rent).rate
 
 
 def nnn_ratio() -> float:
@@ -163,12 +173,20 @@ def residential_component_ratio() -> float:
     return cfg["by_type"].get("residential", cfg["untyped"])
 
 
-def range_for(property_type, lease_type=None):
+def range_for(property_type, lease_type=None, own_rent=False):
     """(low, high) outside which a ratio is flagged as unusual for the type, or None
     when the type has no configured range."""
-    key = resolve(property_type, lease_type).key
+    key = resolve(property_type, lease_type, own_rent=own_rent).key
     pair = load_expense_ratio_config()["ranges"].get(key) if key else None
     return (pair[0], pair[1]) if pair else None
+
+
+def record_has_own_rent(record: dict) -> bool:
+    """Record counterpart of PropertyInput.has_own_commercial_rent."""
+    if record.get("commercial_rent_user_entered", record.get("rent_manually_entered", False)):
+        return bool(record.get("commercial_rent") or record.get("annual_rent"))
+    return bool(record.get("annual_rent_user_entered") and record.get("annual_rent")
+                and _type_key(record.get("property_type")) not in MIXED_USE_TYPES)
 
 
 def applied_for_record(record: dict) -> float:
@@ -179,4 +197,4 @@ def applied_for_record(record: dict) -> float:
     if isinstance(applied, (int, float)) and not isinstance(applied, bool):
         return applied
     return resolve(record.get("property_type"), record.get("lease_type"),
-                   record.get("expense_ratio")).rate
+                   record.get("expense_ratio"), record_has_own_rent(record)).rate

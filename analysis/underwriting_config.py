@@ -23,7 +23,7 @@ _REQUIRED_KEYS = ("noi_growth_default", "exit_cap_spread_bps", "inflation_rate",
                   "amplifier_engage_min_signals", "low_income_conf_always_engages_amplifier",
                   "liquidity_distance_reference_km", "liquidity_population_reference",
                   "liquidity_weight_distance", "liquidity_weight_population",
-                  "liquidity_weight_growth",
+                  "liquidity_weight_growth", "liquidity_growth_steps",
                   "liquidity_liquid_threshold", "liquidity_thin_threshold")
 
 _store = None
@@ -60,6 +60,16 @@ def load_underwriting_config(force_reload: bool = False) -> dict:
     data.setdefault("exit_cap_aging_bps_per_year", 10)
     _cache = data
     return data
+
+
+def cap_rate_risk_threshold(property_type) -> float:
+    """The cap rate above which a listing of this type loses points. Each type's own limit sits
+    just above the cap rate at which it can earn full marks on its assumed loan terms (a type
+    with a bigger down payment needs a higher one); `cap_rate_risk_threshold_pct` otherwise."""
+    cfg = load_underwriting_config()
+    key = (property_type or "").strip().lower().replace("_", "-") or "untyped"
+    return (cfg.get("cap_rate_risk_threshold_by_type") or {}).get(
+        key, cfg["cap_rate_risk_threshold_pct"])
 
 
 def get(key: str):

@@ -270,7 +270,7 @@ the input boundaries (add form, edit, CSV). Unit tests for both zeros.
 
 ### P1-9. [MED] solve_targets' rent lever silently dead for properties with both rent flags user-entered (NEW, N3)
 
-> **Status 2026-12-03 — OPEN, re-verified.** Reproduced: both flags `True`, both rents `None`, `annual_rent=90000` resolves to **$0**. `score_with` still leaves the flags untouched. See R4 for the solver's wider state — the rate and down-payment levers are also dead now.
+> **Status 2026-12-29 — DONE (v6.3.0).** The rent, rate and down-payment levers were rebuilt in `scoring/target_solver.py`. Earlier note: reproduced: both flags `True`, both rents `None`, `annual_rent=90000` resolves to **$0**. `score_with` still leaves the flags untouched. See R4 for the solver's wider state — the rate and down-payment levers are also dead now.
 
 Interaction between the 2.2.0 two-key freeze and `solve_targets`:
 

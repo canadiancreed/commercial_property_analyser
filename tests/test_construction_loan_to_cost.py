@@ -195,7 +195,7 @@ class TestMigrationV9:
 
     def test_no_reanalysis_when_no_listing_has_construction(self, tmp_path):
         path = self._old_db(tmp_path, [self._rec("A", 0), self._rec("B", None)])
-        assert DataStore(properties_path=path).reanalysis_pending() is None
+        assert "construction" not in DataStore(properties_path=path).reanalysis_pending()   # v12 asks
 
     def test_the_upgrade_is_backed_up_first(self, tmp_path):
         import glob

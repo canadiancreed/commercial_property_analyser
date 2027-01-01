@@ -1,8 +1,26 @@
+import contextlib
+import functools
 import json
 import os
 import shutil
 import sqlite3
+import threading
 from datetime import date, datetime
+
+
+def _snapshot_cached(method):
+    """Inside DataStore.read_snapshot(), run a no-side-effect read once per argument list
+    and hand back the same object after that. Outside one, always read the database."""
+    @functools.wraps(method)
+    def wrapper(self, *args):
+        cache = getattr(self._snapshot, "cache", None)
+        if cache is None:
+            return method(self, *args)
+        key = (method.__name__, args)
+        if key not in cache:
+            cache[key] = method(self, *args)
+        return cache[key]
+    return wrapper
 
 
 def _migrate_v4_fix_city_distance_keys(conn) -> None:
@@ -170,6 +188,139 @@ def _migrate_v9_construction_loan_to_cost(conn) -> None:
                       f"({with_construction} listing(s) with a construction cost)"))
 
 
+def _migrate_v10_type_cap_rates_and_nnn_rule(conn) -> None:
+    """v6.1.0: Cap Rate is scored on a floor/ceiling per property type, the NNN ratio needs
+    the listing's own rent, and property scoring gets new weights.
+
+    By the owner's decision the saved settings are SET to the shipped values, not merely
+    backfilled: expense ratios (warning ranges and source notes are left alone), the
+    Mixed-Use commercial ratio, and the property-scoring weights and ramps. The city-ranking
+    settings in the same document are not touched. The database is copied first
+    (_backup_before_migration), which is also the backup of the previous settings.
+
+    Stored results still reflect the old rules, so a one-time re-analysis is requested when
+    any listing carries results."""
+    from data import seeds
+    _migrate_v6_backfill_config_keys(conn)      # adds cap_rate_thresholds
+    now = date.today().isoformat()
+
+    def update(name, change):
+        row = conn.execute("SELECT json FROM config WHERE name = ?", (name,)).fetchone()
+        if row is None:
+            return                              # seeded whole on first read
+        try:
+            doc = json.loads(row[0])
+        except ValueError:
+            return                              # unreadable — left for the loader to report
+        if not isinstance(doc, dict):
+            return
+        change(doc, json.loads(json.dumps(seeds.CONFIG_DEFAULTS[name])))
+        conn.execute("UPDATE config SET json = ?, updated_at = ? WHERE name = ?",
+                     (json.dumps(doc, ensure_ascii=False), now, name))
+
+    def ratios(doc, new):
+        doc["by_type"] = {**(doc.get("by_type") or {}), **new["by_type"]}
+        for key in ("nnn", "untyped", "_comment"):
+            doc[key] = new[key]
+
+    def mixed(doc, new):
+        key = "mixed_use_commercial_gross_expense_ratio"
+        doc[key] = new[key]
+
+    def scoring(doc, new):
+        doc["weights"] = {**(doc.get("weights") or {}), **new["weights"]}
+        # Cash Flow, Price Drop and DOM keep whatever floor / ceiling is saved.
+        kept = {k: v for k, v in (doc.get("thresholds") or {}).items()
+                if k in ("Cash Flow", "Price Drop", "DOM")}
+        doc["thresholds"] = {**(doc.get("thresholds") or {}), **new["thresholds"], **kept}
+        doc["thresholds"].pop("Cap Rate", None)     # replaced by cap_rate_thresholds
+        doc["cap_rate_thresholds"] = new["cap_rate_thresholds"]
+
+    update("expense_ratios", ratios)
+    update("screener", mixed)
+    update("score_weights", scoring)
+
+    for (data,) in conn.execute("SELECT data FROM properties").fetchall():
+        try:
+            record = json.loads(data)
+        except ValueError:
+            continue
+        if isinstance(record, dict) and record.get("results"):
+            reason = "NNN ratio now needs the listing's own rent; new expense and scoring settings"
+            row = conn.execute("SELECT value FROM meta WHERE key = ?",
+                               (REANALYSIS_PENDING_KEY,)).fetchone()
+            if row and row[0]:                  # an earlier step in this upgrade asked too
+                reason = f"{row[0]}; {reason}"
+            conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                         (REANALYSIS_PENDING_KEY, reason))
+            break
+
+
+def _migrate_v11_market_growth_steps(conn) -> None:
+    """v6.2.0: add `underwriting.liquidity_growth_steps` (Market Risk grades population
+    growth in both directions). Additive only. Market Risk is worked out when a listing is
+    shown, so no re-analysis is needed."""
+    _migrate_v6_backfill_config_keys(conn)
+
+
+# The ceilings v12 replaces: score_weights ramps as shipped by v6.1.0.
+_V12_OLD_RAMPS = {"CoCR": [0.0, 12.0], "IRR": [6.0, 18.0]}
+_V12_OLD_CAP_RATES = {
+    "multi-family": [3.8, 6.3], "residential": [3.8, 6.3], "mixed-use": [4.5, 7.0],
+    "industrial": [5.0, 7.5], "retail": [5.3, 7.8], "untyped": [5.6, 8.1],
+    "retail-office": [6.3, 8.8], "office": [7.3, 9.8], "hotel": [7.5, 10.0],
+}
+
+
+def _migrate_v12_raise_scoring_ceilings(conn) -> None:
+    """v6.3.0: raise the Cap Rate, CoCR and IRR scoring ceilings, which so many listings
+    passed that the top of the list could not be ranked. Only a pair still at its v6.1.0
+    value is changed; one edited in Settings is kept. Also drops the two settings of the
+    removed DSCR warning, and adds the cap rate limit per type
+    (`underwriting.cap_rate_risk_threshold_by_type`). The points lost above that limit are
+    stored with each analysis, so a one-time re-analysis is requested."""
+    from data import seeds
+    _migrate_v6_backfill_config_keys(conn)
+    if conn.execute("SELECT 1 FROM properties LIMIT 1").fetchone():
+        reason = "the cap rate limit now depends on the property type"
+        row = conn.execute("SELECT value FROM meta WHERE key = ?",
+                           (REANALYSIS_PENDING_KEY,)).fetchone()
+        if row and row[0]:                      # an earlier step in this upgrade asked too
+            reason = f"{row[0]}; {reason}"
+        conn.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)",
+                     (REANALYSIS_PENDING_KEY, reason))
+
+    def read(name):
+        row = conn.execute("SELECT json FROM config WHERE name = ?", (name,)).fetchone()
+        try:
+            doc = json.loads(row[0]) if row else None   # absent: seeded whole on first read
+        except ValueError:
+            return None                                 # unreadable — left for the loader
+        return doc if isinstance(doc, dict) else None
+
+    def write(name, doc):
+        conn.execute("UPDATE config SET json = ?, updated_at = ? WHERE name = ?",
+                     (json.dumps(doc, ensure_ascii=False), date.today().isoformat(), name))
+
+    screener = read("screener")
+    if screener is not None:
+        for key in ("dscr_warning_uncovered", "dscr_warning_thin"):
+            screener.pop(key, None)
+        write("screener", screener)
+
+    doc = read("score_weights")
+    if doc is None:
+        return
+    new = seeds.CONFIG_DEFAULTS["score_weights"]
+    for section, old in (("thresholds", _V12_OLD_RAMPS),
+                         ("cap_rate_thresholds", _V12_OLD_CAP_RATES)):
+        saved = doc.get(section) or {}
+        for key, pair in old.items():
+            if saved.get(key) == pair:
+                saved[key] = list(new[section][key])
+    write("score_weights", doc)
+
+
 class DataStore:
     """
     Owns all JSON file loading and saving.
@@ -194,6 +345,7 @@ class DataStore:
         # Path of the safety copy taken before a schema upgrade on this instance, or None
         # (see _backup_before_migration). The front-ends report it on start-up.
         self.migration_backup = None
+        self._snapshot = threading.local()      # see read_snapshot
 
     @staticmethod
     def _read(path: str) -> dict:
@@ -257,13 +409,39 @@ class DataStore:
             conn.close()
         return doc
 
+    @contextlib.contextmanager
+    def read_snapshot(self):
+        """Read settings, rents and city data from the database once for the whole block.
+
+        For whole-portfolio reports, which score every listing dozens of times: each score
+        needs the same few tables, and reopening the database for them was most of the
+        report's build time. It also means one report uses one set of settings throughout.
+
+        Applies to the calling thread only, so an edit made in the app meanwhile is saved
+        and shown as usual. Do not modify what is read, or write settings, inside the block."""
+        if getattr(self._snapshot, "cache", None) is not None:
+            yield                                   # already inside one
+            return
+        self._snapshot.cache = {}
+        try:
+            yield
+        finally:
+            self._snapshot.cache = None
+
     def read_config(self, name: str, default: dict = None) -> dict:
         """Return the config document for ``name`` (seeded from data/seeds on first use).
         ``default`` is an optional explicit fallback dict used only if the row and the
         embedded seed are both absent."""
+        if default is None:
+            return self._read_config(name)
         from data import seeds
         return self._read_doc("config", name, default=default,
                               fallback=seeds.CONFIG_DEFAULTS.get(name))
+
+    @_snapshot_cached
+    def _read_config(self, name: str) -> dict:
+        from data import seeds
+        return self._read_doc("config", name, fallback=seeds.CONFIG_DEFAULTS.get(name))
 
     def write_config(self, name: str, cfg: dict) -> dict:
         """Upsert the config document for ``name`` (the DB is the live source)."""
@@ -358,6 +536,7 @@ class DataStore:
     # Commercial rates
     # ------------------------------------------------------------------
 
+    @_snapshot_cached
     def load_commercial_rates(self) -> dict:
         """Returns {city_lower: {type_lower: rate}} for fast lookup."""
         self.ensure_rates_migrated()
@@ -373,6 +552,7 @@ class DataStore:
             index.setdefault(r["city_key"], {})[r["property_type"].strip().lower()] = r["rate"]
         return index
 
+    @_snapshot_cached
     def load_commercial_sources(self) -> dict:
         """Returns {city_lower: source_string} from the commercial rate table.
 
@@ -411,6 +591,7 @@ class DataStore:
     # Residential rates
     # ------------------------------------------------------------------
 
+    @_snapshot_cached
     def load_residential_rates(self) -> dict:
         """Returns {city_lower: {unit_type: monthly_rent_or_None}} for fast lookup."""
         self.ensure_rates_migrated()
@@ -622,13 +803,23 @@ class DataStore:
     #   v9 — (v5.12.0) construction financed loan-to-cost: backfill the two new
     #        `underwriting` settings and flag a one-time re-analysis when any listing
     #        carries a construction cost.
-    SCHEMA_VERSION = 9
+    #   v10 — (v6.1.0) set the saved expense ratios and property-scoring settings to the
+    #        owner's new values (Cap Rate scored per type), and
+    #        flag a one-time re-analysis (NNN ratio now needs the listing's own rent).
+    #   v11 — (v6.2.0) backfill `underwriting.liquidity_growth_steps`.
+    #   v12 — (v6.3.0) raise the Cap Rate, CoCR and IRR scoring ceilings (pairs edited in
+    #        Settings are kept), drop the removed DSCR warning's settings, add the cap rate
+    #        limit per type and flag a one-time re-analysis.
+    SCHEMA_VERSION = 12
     _MIGRATIONS = {   # {target_version: callable(conn)} — tables auto-create; seeding is lazy
         4: _migrate_v4_fix_city_distance_keys,
         5: _migrate_v5_fix_rent_city_keys,
         6: _migrate_v6_backfill_config_keys,
         8: _migrate_v8_clear_stored_expense_ratios,
         9: _migrate_v9_construction_loan_to_cost,
+        10: _migrate_v10_type_cap_rates_and_nnn_rule,
+        11: _migrate_v11_market_growth_steps,
+        12: _migrate_v12_raise_scoring_ceilings,
     }
 
     def _connect(self) -> sqlite3.Connection:
@@ -1304,6 +1495,7 @@ class DataStore:
     # unchanged. ensure_city_in_* add a blank stub so a new city shows up "needs data".
     # ------------------------------------------------------------------
 
+    @_snapshot_cached
     def load_city_demographics(self) -> dict:
         """{city_key: {population, population_2016, growth_pct_annual, source, notes}}."""
         self._maybe_seed()
@@ -1332,6 +1524,7 @@ class DataStore:
         finally:
             conn.close()
 
+    @_snapshot_cached
     def load_city_distances(self) -> dict:
         """{city_display: {distance_km, nearest_centre}} (display-cased key)."""
         self._maybe_seed()

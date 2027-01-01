@@ -603,21 +603,14 @@ function scoreGradeLabel(s) {{
   if (s >= 35) return ['fair', 'Fair'];
   return ['poor', 'Weak'];
 }}
-function metricClass(metric, value) {{
+function metricClass(metric, value, ramps) {{
   if (value === null || value === undefined) return 'info';
-  // Colours track the PROPERTY scoring ramps (json/score_weights.json thresholds):
-  // green at/above the ramp ceiling ("strong"), red below the floor ("failing"),
-  // amber on the ramp between. A green here means the engine also rewards it —
-  // previously the card could show green where the engine scored a metric mid-ramp.
-  if (metric === 'cap_rate') return value >= 9   ? 'good' : value >= 3   ? 'fair' : 'poor';  // [3,9]
-  if (metric === 'coc')      return value >= 15  ? 'good' : value >= -10 ? 'fair' : 'poor';  // [-10,15]
-  if (metric === 'dscr')     return value >= 2.0 ? 'good' : value >= 0.8 ? 'fair' : 'poor';  // [0.8,2.0]
-  if (metric === 'irr')      return value >= 18  ? 'good' : value >= 0   ? 'fair' : 'poor';  // [0,18]
-  if (metric === 'em')       return value >= 3.0 ? 'good' : value >= 1.0 ? 'fair' : 'poor';  // [1,3]
-  // Cash flow is SCORED as % of price on [-6,8] (Fix 2); colour the displayed
-  // dollar figure by that same relative ramp, not an absolute-dollar cutoff.
-  if (metric === 'cf_pct')   return value >= 8   ? 'good' : value >= -6  ? 'fair' : 'poor';  // [-6,8]%
-  return 'info';
+  // Colours use the ramps this listing was actually scored on (Settings; the Cap Rate
+  // ramp is the property type's own): green at/above the ceiling, red below the floor,
+  // amber between. Cash flow is coloured as % of price, the way its ramp is defined.
+  const ramp = (ramps || {{}})[metric];
+  if (!ramp) return 'info';
+  return value >= ramp[1] ? 'good' : value >= ramp[0] ? 'fair' : 'poor';
 }}
 function gradeFromLabel(label) {{
   const l = (label || '').toLowerCase();
@@ -642,27 +635,27 @@ function renderCard(p) {{
     <div class="metrics-row">
       <div class="metric-chip">
         <span class="m-label">Cap Rate</span>
-        <span class="m-value ${{metricClass('cap_rate', p.cap_rate)}}">${{fmt(p.cap_rate)}}%</span>
+        <span class="m-value ${{metricClass('cap_rate', p.cap_rate, p.ramps)}}">${{fmt(p.cap_rate)}}%</span>
       </div>
       <div class="metric-chip">
         <span class="m-label">CoCR</span>
-        <span class="m-value ${{metricClass('coc', p.coc)}}">${{fmt(p.coc)}}%</span>
+        <span class="m-value ${{metricClass('coc', p.coc, p.ramps)}}">${{fmt(p.coc)}}%</span>
       </div>
       <div class="metric-chip">
         <span class="m-label">DSCR</span>
-        <span class="m-value ${{metricClass('dscr', p.dscr)}}">${{fmt(p.dscr)}}</span>
+        <span class="m-value ${{metricClass('dscr', p.dscr, p.ramps)}}">${{fmt(p.dscr)}}</span>
       </div>
       <div class="metric-chip">
         <span class="m-label">IRR</span>
-        <span class="m-value ${{metricClass('irr', p.irr)}}">${{fmt(p.irr)}}%</span>
+        <span class="m-value ${{metricClass('irr', p.irr, p.ramps)}}">${{fmt(p.irr)}}%</span>
       </div>
       <div class="metric-chip">
         <span class="m-label">Equity ×</span>
-        <span class="m-value ${{metricClass('em', p.em)}}">${{fmt(p.em)}}x</span>
+        <span class="m-value ${{metricClass('em', p.em, p.ramps)}}">${{fmt(p.em)}}x</span>
       </div>
       <div class="metric-chip">
         <span class="m-label">Annual CF</span>
-        <span class="m-value ${{metricClass('cf_pct', p.asking ? p.cf_annual / p.asking * 100 : null)}}">${{fmtMoney(p.cf_annual)}}</span>
+        <span class="m-value ${{metricClass('cf_pct', p.asking ? p.cf_annual / p.asking * 100 : null, p.ramps)}}">${{fmtMoney(p.cf_annual)}}</span>
       </div>
       ${{p.price_drop > 0 ? `<div class="metric-chip">
         <span class="m-label">Price Drop</span>
@@ -961,33 +954,63 @@ function openModal(p) {{
     ${{p.dist_km != null ? `<div class="modal-metric-row"><span class="modal-metric-name">Distance</span><span class="modal-metric-val info">${{p.dist_km}}km to ${{p.dist_centre}}</span></div>` : ''}}
   `;
 
-  const targets = p.targets || {{}};
-  const hasTargets = Object.keys(targets).length > 0;
+  // In full, not "$74K": a shortened target could miss the score it promises.
+  const exactMoney = v => '$' + v.toLocaleString('en-CA');
   const TARGET_LABELS = {{
-    price:    {{ label: "Asking Price",  fmt: v => fmtMoney(v),            note: "negotiate down to" }},
-    rent:     {{ label: "Annual Rent",   fmt: v => fmtMoney(v) + "/yr",    note: "needs to reach"    }},
-    rate:     {{ label: "Interest Rate", fmt: v => (v*100).toFixed(2)+"%", note: "refinance below"   }},
-    down_pct: {{ label: "Down Payment",  fmt: v => (v*100).toFixed(0)+"%", note: "increase to"       }},
+    price:    {{ label: "Asking Price",  fmt: v => exactMoney(v),          note: "negotiate down to" }},
+    rent:     {{ label: "Annual Rent",   fmt: v => exactMoney(v) + "/yr",  note: "needs to reach"    }},
+    rate:     {{ label: "Interest Rate", fmt: v => (v*100).toFixed(2)+"%", note: "refinance at or below" }},
+    down_pct: {{ label: "Down Payment",  fmt: v => (v*100).toFixed(1)+"%", note: "increase to"       }},
+    construction: {{ label: "Construction Cost", fmt: v => exactMoney(v),     note: "finished, or not needed" }},
   }};
-  const targetRows = Object.entries(targets).map(([k, v]) => {{
-    const def_ = TARGET_LABELS[k] || {{ label: k, fmt: x => x, note: "target" }};
-    return `<div class="modal-metric-row">
-      <span class="modal-metric-name">${{def_.label}} <span style="color:var(--muted);font-size:10px">(${{def_.note}})</span></span>
-      <span class="modal-metric-val good">${{def_.fmt(v)}}</span>
-    </div>`;
-  }}).join('');
-  const targetsHtml = hasTargets
-    ? `<div style="margin-top:1.5rem"><div class="modal-section">
+  const targetSection = (title, targets) => {{
+    const rows = Object.entries(targets || {{}}).map(([k, v]) => {{
+      const def_ = TARGET_LABELS[k];
+      return `<div class="modal-metric-row">
+        <span class="modal-metric-name">${{def_.label}} <span style="color:var(--muted);font-size:10px">(${{def_.note}})</span></span>
+        <span class="modal-metric-val good">${{def_.fmt(v)}}</span>
+      </div>`;
+    }}).join('');
+    return rows ? `<div style="margin-top:1.5rem"><div class="modal-section">
+        <h3 style="color:var(--gold)">${{title}}</h3>
+        <div style="font-size:11px;color:var(--muted);margin-bottom:0.6rem;font-style:italic">
+          ${{Object.keys(targets || {{}}).length > 1 ? 'Each change shown on its own — any one of them is enough.' : 'This change is enough on its own.'}}
+        </div>
+        ${{rows}}
+      </div></div>` : '';
+  }};
+  // When one change is not enough: every change in the list is needed. A step can go the other
+  // way here (a rent below today's estimate, a smaller down payment), so its note says which.
+  const routeNote = s => {{
+    if (s.lever === 'rent' && Math.abs(s.value - s.today) <= 1) return "confirm today's estimate and enter it";
+    if (s.lever === 'rent' && s.value < s.today) return "no higher than";
+    if (s.lever === 'price' && s.value > s.today) return "a real price, around";
+    if (s.lever === 'down_pct') return "decrease to";
+    return TARGET_LABELS[s.lever].note;
+  }};
+  const routeSection = route => route ? `<div style="margin-top:1.5rem"><div class="modal-section">
         <h3 style="color:var(--gold)">What would make this a 100/100?</h3>
         <div style="font-size:11px;color:var(--muted);margin-bottom:0.6rem;font-style:italic">
-          Each lever shown independently — changing one alone would achieve a perfect score.
+          ${{route.length > 1 ? 'It takes all of these together.' : 'It takes this change.'}}
         </div>
-        ${{targetRows}}
-      </div></div>`
-    : (p.score !== null && p.score >= 99
-        ? `<div style="margin-top:1rem;padding:0.8rem 1rem;background:#d4edda;border-left:3px solid var(--green);font-family:var(--mono);font-size:12px;color:var(--green)">
-            Already scores 100/100 — this is an exceptional investment.</div>`
-        : '');
+        ${{route.map(s => `<div class="modal-metric-row">
+          <span class="modal-metric-name">${{TARGET_LABELS[s.lever].label}} <span style="color:var(--muted);font-size:10px">(${{routeNote(s)}})</span></span>
+          <span class="modal-metric-val good">${{TARGET_LABELS[s.lever].fmt(s.value)}}</span>
+        </div>`).join('')}}
+      </div></div>` : '';
+  // What is in the way. One step can be enough here too, so the heading must not deny it.
+  const best = p.best_possible;
+  const oneStep = best && best.route && best.route.length === 1;
+  const bestHtml = best ? `<div style="margin-top:1.5rem"><div class="modal-section">
+        <h3 style="color:var(--gold)">${{oneStep ? "Why isn't this 100 already?" : "Why isn't one change enough for 100?"}}</h3>
+        <div style="font-size:12px">${{best.reasons.join(' ')}}</div>
+      </div></div>` : '';
+  const targetsHtml = p.score !== null && p.score >= 99.5
+    ? `<div style="margin-top:1rem;padding:0.8rem 1rem;background:#d4edda;border-left:3px solid var(--green);font-family:var(--mono);font-size:12px;color:var(--green)">
+        Already scores 100/100 — this is an exceptional investment.</div>`
+    : targetSection("What would make this green (75+)?", p.green_targets)
+      + targetSection("What would make this a 100/100?", p.targets)
+      + (best ? routeSection(best.route) + bestHtml : '');
 
   document.getElementById('modal-content').innerHTML = `
     <iframe class="modal-map-frame" src="${{mapEmbedUrl}}" loading="lazy"
