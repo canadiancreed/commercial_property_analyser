@@ -17,10 +17,15 @@ def _calls_in(func: str) -> set:
             if isinstance(n, ast.Call) and isinstance(n.func, ast.Name)}
 
 
-def test_row_click_loads_the_edit_screen_not_the_report():
-    calls = _calls_in("on_click")
-    assert "load_for_edit" in calls
-    assert "open_report" not in calls
+def test_row_click_loads_the_edit_screen_and_the_report_link_opens_the_report():
+    tree = ast.parse(APP.read_text(encoding="utf-8"))
+    on_click = next(n for n in ast.walk(tree)
+                    if isinstance(n, ast.AsyncFunctionDef) and n.name == "on_click")
+    branch = next(n for n in ast.walk(on_click)
+                  if isinstance(n, ast.If) and "colId" in ast.unparse(n.test))
+    assert "== 'report'" in ast.unparse(branch.test)
+    assert ast.unparse(branch.body[0]) == "await open_report(idx)"
+    assert "load_for_edit(idx)" in ast.unparse(branch.orelse[0])
 
 
 def test_edit_screen_link_opens_the_report():

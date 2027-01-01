@@ -273,7 +273,7 @@ def _load_rows() -> list:
             # liquidity / absorption standing, never subtracted from the score.
             "market": (scored.get("market_risk") or {}).get("grade") or "—",
             "status": p.get("status") or "—",
-            "analyzed": "✓" if _has_analysis(p) else "—",
+            "report": "Open",
         })
     # Every portfolio load / refresh (startup, save, delete, re-analyze, scoring-weight
     # save) is a full scoring sweep, so this is where a moved score gets logged.
@@ -396,7 +396,10 @@ def portfolio_tab():
                               "under City data. Reported separately; "
                               "it does not lower the Score."},
             {"headerName": "Status", "field": "status", "width": 100},
-            {"headerName": "Rpt", "field": "analyzed", "width": 70},
+            # Pinned so the link stays in view when a narrow window cuts off the last columns.
+            {"headerName": "Report", "field": "report", "width": 90, "pinned": "right",
+             "sortable": False, "cellClass": "text-blue-600 underline cursor-pointer",
+             "headerTooltip": "Opens the property's detailed report"},
         ],
         "rowData": _ui["all_rows"],
         "rowSelection": "single",
@@ -453,8 +456,8 @@ def portfolio_tab():
         ui.button("Re-analyze all", icon="refresh",
                   on_click=on_reanalyze_all).props("outline no-caps dense")
 
-    def on_click(e):
-        # Extract ONLY the row's `data` client-side (3rd arg below). Sending the whole
+    async def on_click(e):
+        # Extract ONLY the row's `data` and the column client-side (3rd arg below). Sending the whole
         # AG Grid event fails with "circular structure to JSON" (context/beans refs),
         # which silently drops the event before it reaches Python.
         row = (e.args or {}).get("data") or {}
@@ -462,13 +465,15 @@ def portfolio_tab():
         # the load order shifts on edit/add/delete, so a cached id can point at the wrong
         # record (or out of range).
         idx = form_logic.resolve_row_index(store.load_properties(), row.get("_addr"), row.get("_ld"))
-        if idx is not None:
+        if idx is not None and e.args.get("colId") == "report":
+            await open_report(idx)
+        elif idx is not None:
             load_for_edit(idx)
         elif row:
             ui.notify("Couldn't locate that property — refreshing the list.", type="warning")
             refresh_portfolio()
 
-    grid.on("rowClicked", on_click, args=["data"])
+    grid.on("cellClicked", on_click, args=["data", "colId"])
 
 
 async def open_report(idx: int):
