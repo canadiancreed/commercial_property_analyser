@@ -67,7 +67,8 @@ def vacancy_grid(row: dict):
 class VacancyReportGenerator:
     """Renders the vacancy-sensitivity report as a standalone, interactive file."""
 
-    def render(self, rows: list) -> str:
+    @staticmethod
+    def build_deals(rows: list) -> list:
         deals = []
         for r in rows:
             grid = vacancy_grid(r)
@@ -83,7 +84,10 @@ class VacancyReportGenerator:
                 deal[f"cap{tag}"] = round(cap, 2)
                 deal[f"cf{tag}"]  = round(cf)
             deals.append(deal)
+        return deals
 
+    def render(self, rows: list) -> str:
+        deals = self.build_deals(rows)
         data_json = _json.dumps(deals)
         stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
         vacancy_attr = attribution_string() or ""

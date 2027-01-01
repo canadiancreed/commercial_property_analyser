@@ -6,6 +6,38 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ---
 
+## [6.4.0] — 2027-01-01
+
+### Changed
+
+- **Clicking a property in the desktop app's Portfolio list opens its edit screen.** It used to
+  open a report popup with a one-property summary card, which needed another click for the
+  details and had the Edit button.
+- **"Detailed report" on the edit screen** opens the full report directly, without the summary
+  card. It uses the saved values. Delete moved from the report popup to the edit screen.
+- **The Portfolio list's "Rpt" column is now "Report", a link to the detailed report.** It only
+  showed a tick for analysed properties. It stays in view in a narrow window.
+- **The detailed report is part of the app now.** It is drawn with the app's own tiles, cards
+  and colours and follows dark mode, instead of embedding the old HTML page. The contents are
+  the same, with money shown in full.
+- **So are all 13 reports on the Reports tab.** They use the Portfolio screen's grid, so every
+  table sorts, filters by column and pages the same way. Filters apply as you type. Clicking a
+  listing in the Investment report opens its detailed report.
+- **Negotiation targets opens faster**: it works out targets only for the active, scored
+  listings it shows.
+- The terminal menu still opens its reports as web pages.
+
+### Fixed
+
+- **Verified income in the shortlist comparison** was multiplied by 100 a second time.
+
+### Removed
+
+- The web-page versions of Deal sensitivity, Cash-flow proforma, Shortlist comparison and
+  Pipeline summary, which only the desktop app used.
+
+---
+
 ## [6.3.0] — 2026-12-29
 
 ### Changed

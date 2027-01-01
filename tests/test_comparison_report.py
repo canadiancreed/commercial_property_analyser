@@ -1,19 +1,7 @@
-"""Tests for the shortlist comparison report's data shaping.
+"""Tests for the deals the shortlist comparison offers: only active, scored ones, with the
+price per square foot worked out, best score first."""
 
-The render embeds the deal data as JSON; these tests parse it back out and check
-the server-side rules: only active, scored deals are offered, and price-per-sqft
-is derived correctly.
-"""
-
-import json
-import re
-from reporting.comparison_report import ComparisonReportGenerator
-
-
-def _embedded(html):
-    m = re.search(r"const DATA = (\[.*?\]);", html, re.S)
-    assert m, "embedded DATA array not found"
-    return json.loads(m.group(1))
+from reporting.report_views import comparison_deals
 
 
 def _row(**kw):
@@ -31,23 +19,23 @@ def test_only_active_scored_deals_are_offered():
         _row(address="Inactive", status="inactive"),
         _row(address="Unscored", score=None),
     ]
-    deals = _embedded(ComparisonReportGenerator().render(rows))
+    deals = comparison_deals(rows)
     addrs = {d["address"] for d in deals}
     assert addrs == {"Active Scored"}
 
 
 def test_price_per_sqft_is_derived():
-    deals = _embedded(ComparisonReportGenerator().render(
-        [_row(asking=1_000_000, sqft=10_000)]))
+    deals = comparison_deals(
+        [_row(asking=1_000_000, sqft=10_000)])
     assert deals[0]["price_psf"] == 100.0
 
 
 def test_price_per_sqft_none_without_sqft():
-    deals = _embedded(ComparisonReportGenerator().render([_row(sqft=0)]))
+    deals = comparison_deals([_row(sqft=0)])
     assert deals[0]["price_psf"] is None
 
 
 def test_deals_sorted_best_score_first():
     rows = [_row(address="Low", score=55), _row(address="High", score=95)]
-    deals = _embedded(ComparisonReportGenerator().render(rows))
+    deals = comparison_deals(rows)
     assert [d["address"] for d in deals] == ["High", "Low"]

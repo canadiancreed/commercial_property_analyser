@@ -121,7 +121,8 @@ class BenchmarkReportGenerator:
     """Renders the cap-rate & $/sqft benchmarking report as a standalone,
     interactive HTML file."""
 
-    def render(self, rows: list) -> str:
+    @staticmethod
+    def build_deals(rows: list) -> list:
         deals = []
         for e in benchmark_rows(rows):
             r = e["row"]
@@ -136,7 +137,10 @@ class BenchmarkReportGenerator:
                 "cap_delta": round(e["cap_delta"], 2) if e["cap_delta"] is not None else None,
                 "basis": e["basis"], "comps": e["comps"], "verdict": e["verdict"],
             })
+        return deals
 
+    def render(self, rows: list) -> str:
+        deals = self.build_deals(rows)
         data_json = _json.dumps(deals)
         n_under = sum(1 for d in deals if d["verdict"] == "under")
         stamp = datetime.now().strftime("%Y-%m-%d %H:%M")

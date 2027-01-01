@@ -23,7 +23,8 @@ _DROP_EPSILON = 0.999
 class PriceDropReportGenerator:
     """Renders the price-drop alerts report as a standalone, interactive file."""
 
-    def render(self, rows: list) -> str:
+    @staticmethod
+    def build_deals(rows: list) -> list:
         deals = []
         for r in rows:
             original = r.get("original") or 0
@@ -39,7 +40,10 @@ class PriceDropReportGenerator:
                 "score": r.get("score"), "cap_rate": r.get("cap_rate"),
                 "dom": r.get("dom"),
             })
+        return deals
 
+    def render(self, rows: list) -> str:
+        deals = self.build_deals(rows)
         data_json = _json.dumps(deals)
         stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
 

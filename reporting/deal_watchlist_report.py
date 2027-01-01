@@ -25,14 +25,18 @@ _FIELDS = ("address", "city", "type", "asking", "score", "cap_rate",
 class DealWatchlistReportGenerator:
     """Renders the deal watchlist as a standalone, interactive HTML file."""
 
-    def render(self, rows: list, min_score: float = DEFAULT_MIN_SCORE) -> str:
-        # Active, scored listings only — the data the page filters and sorts.
-        deals = [
+    @staticmethod
+    def build_deals(rows: list) -> list:
+        """Active, scored listings only — the data the report filters and sorts."""
+        return [
             {k: r.get(k) for k in _FIELDS}
             for r in rows
             if r.get("score") is not None
             and (r.get("status") or "").strip().lower() == "active"
         ]
+
+    def render(self, rows: list, min_score: float = DEFAULT_MIN_SCORE) -> str:
+        deals = self.build_deals(rows)
         data_json = _json.dumps(deals)
         stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
 

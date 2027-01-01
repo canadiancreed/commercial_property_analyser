@@ -4,7 +4,7 @@ NiceGUI proof-of-concept for the Commercial Property Analyser desktop UI.
 Proves the desktop path against the REAL data before committing to a full build —
   1. A modern, non-"Windows 98" look.
   2. A type-aware dynamic form (fields appear/disappear by property type).
-  3. The existing HTML reports drop straight into the desktop shell with zero rework.
+  3. Reports drawn with the same components as the other screens (report_ui.py).
   4. It READS AND WRITES the live SQLite database via the project's DataStore — a
      persistent, per-user DB migrated once from the bundled seed data. Adding a
      property persists it and the portfolio refreshes.
@@ -19,7 +19,6 @@ import time
 import asyncio
 import threading
 import statistics
-import tempfile
 from pathlib import Path
 
 # ── Locate the project + a WRITABLE data directory ────────────────────────────
@@ -85,25 +84,18 @@ from analysis.financing_config import (
 )
 from scoring.scorer import PropertyScorer, CAP_RATE_BY_TYPE, default_cap_rate_ramps
 from scoring.city_ranker import CityRanker
-from reporting.property_report import PropertyReportGenerator
-from reporting.city_report import CityReportGenerator
-from reporting.deal_watchlist_report import DealWatchlistReportGenerator
-from reporting.negotiation_report import NegotiationReportGenerator
-from reporting.vacancy_report import VacancyReportGenerator
-from reporting.price_drop_report import PriceDropReportGenerator
-from reporting.regulation_report import RegulationReportGenerator
-from analysis.rule_impact import portfolio_scoring, property_impacts
-from reporting.benchmark_report import BenchmarkReportGenerator
-from reporting.sensitivity_report import SensitivityReportGenerator
-from reporting.proforma_report import ProformaReportGenerator
-from reporting.comparison_report import ComparisonReportGenerator
-from reporting.pipeline_report import PipelineReportGenerator
+from reporting import property_detail as detail, report_views as views
 from reporting.mli_screen_report import MLIScreenReportGenerator
+from reporting.pipeline_report import PipelineReportGenerator
+from analysis.rule_impact import portfolio_scoring, property_impacts
 from models.property_input import PropertyInput, UnitMix
 from models.constants import PROPERTY_TYPES, PROVINCE_CODES
 from version import __version__
 
 from nicegui import ui, app, native
+
+from poc_nicegui import report_ui
+from poc_nicegui.report_ui import STAT_CARD
 
 # Persistent SQLite store. The DB is the single source of truth for property records —
 # the app loads whatever the database contains (empty on a brand-new DB) and never seeds
@@ -165,25 +157,6 @@ except Exception as _e:   # never block start-up; the flag stays set and retries
 
 scorer    = PropertyScorer(store)
 ranker    = CityRanker(scorer)
-prop_rpt  = PropertyReportGenerator()
-city_rpt  = CityReportGenerator()
-watch_rpt = DealWatchlistReportGenerator()
-nego_rpt  = NegotiationReportGenerator()
-vac_rpt   = VacancyReportGenerator()
-mli_rpt   = MLIScreenReportGenerator()
-drop_rpt  = PriceDropReportGenerator()
-bench_rpt = BenchmarkReportGenerator()
-reg_rpt   = RegulationReportGenerator()
-sens_rpt  = SensitivityReportGenerator()
-pf_rpt    = ProformaReportGenerator()
-cmp_rpt   = ComparisonReportGenerator()
-pipe_rpt  = PipelineReportGenerator()
-
-# Static directory where rendered reports are served into an <iframe> — proving
-# the existing report HTML renders intact inside the desktop shell.
-REPORTS_DIR = Path(tempfile.gettempdir()) / "cpa_poc_reports"
-REPORTS_DIR.mkdir(exist_ok=True)
-app.add_static_files("/reports", str(REPORTS_DIR))
 
 
 # record_to_prop / build_report_row are imported from analysis.report_builder — the
@@ -237,8 +210,6 @@ def _has_analysis(record: dict) -> bool:
 
 
 # ── Shared styling ────────────────────────────────────────────────────────────
-STAT_CARD = "flex-1 min-w-[150px] rounded-xl shadow-sm border border-slate-200 bg-white p-4"
-
 # Cross-tab UI handles so a save on the form can refresh the portfolio list.
 _ui = {}
 
@@ -302,7 +273,7 @@ def _load_rows() -> list:
             # liquidity / absorption standing, never subtracted from the score.
             "market": (scored.get("market_risk") or {}).get("grade") or "—",
             "status": p.get("status") or "—",
-            "analyzed": "✓" if _has_analysis(p) else "—",
+            "report": "Open",
         })
     # Every portfolio load / refresh (startup, save, delete, re-analyze, scoring-weight
     # save) is a full scoring sweep, so this is where a moved score gets logged.
@@ -425,7 +396,10 @@ def portfolio_tab():
                               "under City data. Reported separately; "
                               "it does not lower the Score."},
             {"headerName": "Status", "field": "status", "width": 100},
-            {"headerName": "Rpt", "field": "analyzed", "width": 70},
+            # Pinned so the link stays in view when a narrow window cuts off the last columns.
+            {"headerName": "Report", "field": "report", "width": 90, "pinned": "right",
+             "sortable": False, "cellClass": "text-blue-600 underline cursor-pointer",
+             "headerTooltip": "Opens the property's detailed report"},
         ],
         "rowData": _ui["all_rows"],
         "rowSelection": "single",
@@ -474,8 +448,8 @@ def portfolio_tab():
         d.open()
 
     with ui.row().classes("w-full items-center mt-2"):
-        ui.label("Tip: click any row to open that property's investment report "
-                 "(the existing HTML, rendered inside the app).").classes(
+        ui.label("Tip: click any row to edit that property. Its detailed report "
+                 "opens from the edit screen.").classes(
             "text-xs text-slate-500 mr-auto")
         ui.button("Add from URL", icon="link",
                   on_click=open_url_import).props("outline no-caps dense")
@@ -483,7 +457,7 @@ def portfolio_tab():
                   on_click=on_reanalyze_all).props("outline no-caps dense")
 
     async def on_click(e):
-        # Extract ONLY the row's `data` client-side (3rd arg below). Sending the whole
+        # Extract ONLY the row's `data` and the column client-side (3rd arg below). Sending the whole
         # AG Grid event fails with "circular structure to JSON" (context/beans refs),
         # which silently drops the event before it reaches Python.
         row = (e.args or {}).get("data") or {}
@@ -491,77 +465,46 @@ def portfolio_tab():
         # the load order shifts on edit/add/delete, so a cached id can point at the wrong
         # record (or out of range).
         idx = form_logic.resolve_row_index(store.load_properties(), row.get("_addr"), row.get("_ld"))
-        if idx is not None:
+        if idx is not None and e.args.get("colId") == "report":
             await open_report(idx)
+        elif idx is not None:
+            load_for_edit(idx)
         elif row:
             ui.notify("Couldn't locate that property — refreshing the list.", type="warning")
             refresh_portfolio()
 
-    grid.on("rowClicked", on_click, args=["data"])
+    grid.on("cellClicked", on_click, args=["data", "colId"])
 
 
 async def open_report(idx: int):
+    """Show one property's detailed report, built from the saved record — unsaved changes
+    on the edit form are not in it."""
     props = store.load_properties()
     if idx is None or idx >= len(props):
         return
     p = props[idx]
+    place = ", ".join(x for x in (p.get("city"), p.get("province")) if x)
+    confidence = detail.CONFIDENCE.get(p.get("income_confidence"))
 
-    def _current_index():
-        # Re-resolve from the record's stable key at action time (the list may have shifted
-        # since the dialog opened), so Edit/Delete never act on the wrong — or a blank — row.
-        return form_logic.resolve_row_index(store.load_properties(),
-                                            p.get("address"), p.get("listing_date"))
+    def side():
+        if confidence:
+            ui.label(confidence[0]).classes(f"text-xs {report_ui.TONE[confidence[1]]}")
+        if p.get("status"):
+            ui.badge(p["status"]).props(
+                "color=positive" if p["status"] == "active" else "color=grey-6")
 
-    def _edit():
-        dialog.close()
-        i = _current_index()
-        if i is None:
-            ui.notify("That property is no longer in the list.", type="warning"); refresh_portfolio(); return
-        load_for_edit(i)
-
-    async def _delete():
-        i = _current_index()
-        if i is None:
-            dialog.close(); ui.notify("That property is no longer in the list.", type="warning")
-            refresh_portfolio(); return
-        # confirm_delete is a coroutine: it must be awaited, or the confirmation never
-        # opens and the button does nothing (broken from 4.11.1 to 6.0.3).
-        await confirm_delete(i, dialog)
-
-    with ui.dialog() as dialog, ui.card().classes("w-[92vw] max-w-[1200px] h-[88vh] p-0 flex flex-col"):
-        with ui.row().classes("w-full items-center justify-between px-4 py-2 bg-slate-900 text-white"):
-            ui.label(p.get("address") or "Property report").classes("font-semibold")
-            with ui.row().classes("items-center gap-1"):
-                ui.button("Edit", icon="edit", on_click=_edit).props("flat dense no-caps color=white")
-                ui.button("Delete", icon="delete", on_click=_delete).props("flat dense no-caps color=white")
-                ui.button(icon="close", on_click=dialog.close).props("flat round color=white")
-        body = ui.column().classes("w-full flex-1 p-0 items-center justify-center")
-        with body:
-            ui.spinner(size="lg")
-            ui.label("Building report with the production scorer…").classes("text-slate-500")
-    dialog.open()
-
-    try:
+    def build():
         with store.read_snapshot():
-            scored  = scorer.score_property(p)
-            goals   = scorer.solve_goals(
-                p, record_to_prop, CommercialPropertyAnalyzer, resolver)
-        row  = build_report_row(p, scored, goals)
-        html = prop_rpt.render([row])
-        out  = REPORTS_DIR / f"report_{idx}.html"
-        out.write_text(html, encoding="utf-8")
-        body.clear()
-        with body:
-            # ui.html() strips <iframe>, so create a real iframe element. The report
-            # is a full HTML document, so it renders isolated inside the frame.
-            ui.element("iframe").props(f"src=/reports/report_{idx}.html?t={time.time_ns()}").style(
-                "width:100%;height:100%;border:0;").classes("w-full h-full")
-    except Exception as ex:
-        body.clear()
-        with body:
-            ui.icon("info").classes("text-4xl text-amber-500")
-            ui.label("No report for this record").classes("font-medium")
-            ui.label(str(ex)).classes("text-xs text-slate-500 max-w-[600px] text-center")
+            scored = scorer.score_property(p)
+            return build_report_row(
+                p, scored,
+                scorer.solve_goals(p, record_to_prop, CommercialPropertyAnalyzer, resolver),
+                property_impacts(p, resolver, scorer, CommercialPropertyAnalyzer,
+                                 scored.get("score")))
+
+    await report_ui.show(p.get("address") or "Property report",
+                         " · ".join(x for x in (place, p.get("property_type")) if x),
+                         "assessment", build, report_ui.draw_property, side)
 
 
 # ── Page 2: dynamic, type-aware Add/Edit form ─────────────────────────────────
@@ -573,7 +516,7 @@ _draft = {}  # last-entered field values, carried across a type switch so reshap
 # the (old/blank) form into _draft — that would overwrite the record's prefill and blank the
 # edit form. This flag suppresses the snapshot during that programmatic set.
 _suppress_type_change = {"on": False}
-# When the report's "Edit" button jumps to the form tab it does so programmatically AFTER
+# When a click on a portfolio row jumps to the form tab it does so programmatically AFTER
 # loading the record; the tab-change handler must NOT treat that as a user click (which would
 # reset the edit it just loaded). This flag suppresses the reset during that programmatic jump.
 _programmatic_tab = {"on": False}
@@ -598,6 +541,30 @@ def _snapshot_form():
             _draft[k] = w.value
         except Exception:
             pass
+
+
+def _edited_index():
+    """Current position of the record being edited, found by its stable key (the list may
+    have shifted since it was loaded), or None — with a message — if it is gone."""
+    i = form_logic.resolve_row_index(store.load_properties(), *(edit_ctx["orig_key"] or ("", "")))
+    if i is None:
+        ui.notify("That property is no longer in the list.", type="warning")
+        refresh_portfolio()
+    return i
+
+
+async def _open_edited_report():
+    i = _edited_index()
+    if i is not None:
+        await open_report(i)
+
+
+async def _delete_edited():
+    i = _edited_index()
+    if i is not None:
+        # confirm_delete is a coroutine: it must be awaited, or the confirmation never
+        # opens and the button does nothing (broken from 4.11.1 to 6.0.3).
+        await confirm_delete(i)
 
 
 @ui.refreshable
@@ -639,7 +606,12 @@ def dynamic_form():
         with ui.row().classes("w-full items-center gap-2 mb-2"):
             ui.badge("Editing").props("color=orange")
             ui.label(rec.get("address") or "—").classes("text-sm font-medium text-slate-700")
+            ui.button("Detailed report", icon="assessment",
+                      on_click=_open_edited_report).props("flat dense no-caps").tooltip(
+                "Uses the saved values, not unsaved changes on this form")
             ui.button("New / cancel", icon="close", on_click=reset_form).props("flat dense no-caps")
+            ui.button("Delete", icon="delete", on_click=_delete_edited).props(
+                "flat dense no-caps color=negative").classes("ml-auto")
 
     # Live indicator of which groups this type activates.
     with ui.row().classes("gap-2 flex-wrap mb-2"):
@@ -925,7 +897,7 @@ def load_for_edit(index: int):
             _programmatic_tab["on"] = False
 
 
-async def confirm_delete(index: int, parent_dialog=None):
+async def confirm_delete(index: int):
     """Confirm, then permanently remove a property from the database."""
     props = store.load_properties()
     if index is None or index >= len(props):
@@ -941,12 +913,12 @@ async def confirm_delete(index: int, parent_dialog=None):
             def do_delete():
                 store.delete_property(index)
                 d.close()
-                if parent_dialog is not None:
-                    parent_dialog.close()
-                if edit_ctx["index"] == index:
-                    reset_form()
                 refresh_portfolio()
                 ui.notify(f'Deleted "{addr}".', type="warning")
+                if _ui.get("tabs") is not None and _ui.get("t_list") is not None:
+                    _ui["tabs"].set_value(_ui["t_list"])
+                # Last: rebuilding the form removes the Delete button this was opened from.
+                reset_form()
 
             ui.button("Delete", icon="delete", on_click=do_delete).props("unelevated color=negative")
     d.open()
@@ -1047,12 +1019,12 @@ async def open_url_import():
             dialog.close()
             refresh_portfolio()
             if analysed:
-                state = "analysed — check the type and units via Edit"
+                state = "analysed — click it in the list to check the type and units"
             elif record.get("property_type"):
                 state = ("saved, but there is no income analysis yet — it needs rent rates "
                          "for the city")
             else:
-                state = "saved incomplete — add the property type via Edit"
+                state = "saved incomplete — click it in the list to add the property type"
             ui.notify(f'Imported "{record.get("address")}": {state}.'
                       + (f" {city_note}" if city_note else ""),
                       type="positive", multi_line=True, timeout=9000)
@@ -1098,27 +1070,27 @@ async def open_url_import():
     dialog.open()
 
 
-# ── Page 3: portfolio-wide reports (reuse the production HTML generators) ──────
-# Every generator already exposes render()->str, and the row shapes come from the
-# same build_report_row() the CLI uses. Reports that need lever-solving targets
-# (investment, negotiation) call solve_goals per property; the rest don't.
-def _rows_with_targets(with_rule_impacts: bool = False) -> list:
+# ── Page 3: portfolio-wide reports ────────────────────────────────────────────
+# reporting.report_views decides what each report shows; report_ui draws it with the app's
+# own components.
+def _rows_with_targets() -> list:
+    """Active, scored listings with their targets: the only ones the report lists, and
+    solving targets is slow enough that the rest are worth skipping."""
     rows = []
     for p in store.load_properties():
-        scored  = scorer.score_property(p)
-        goals   = scorer.solve_goals(p, record_to_prop, CommercialPropertyAnalyzer, resolver)
-        impacts = (property_impacts(p, resolver, scorer, CommercialPropertyAnalyzer,
-                                    scored.get("score")) if with_rule_impacts else None)
-        rows.append(build_report_row(p, scored, goals, impacts))
+        scored = scorer.score_property(p)
+        if (p.get("status") or "").strip().lower() == "active" and scored.get("score") is not None:
+            rows.append(build_report_row(p, scored, scorer.solve_goals(
+                p, record_to_prop, CommercialPropertyAnalyzer, resolver)))
     return rows
 
 
-def _regulation_html() -> str:
-    """Regulation thresholds report, with each property's score and the score it
-    would have without each financing rule it falls under."""
+def _regulation_view() -> dict:
+    """Door-count rules, with each property's score and the score it would have without
+    each financing rule it falls under."""
     props = store.load_properties()
-    return reg_rpt.render(props, portfolio_scoring(props, resolver, scorer,
-                                                   CommercialPropertyAnalyzer))
+    return views.regulation(props, portfolio_scoring(props, resolver, scorer,
+                                                     CommercialPropertyAnalyzer))
 
 
 def _rows_simple() -> list:
@@ -1202,53 +1174,52 @@ def _proforma_rows() -> list:
     return out
 
 
+def _mli_view() -> dict:
+    screen, income_meta, cfg = MLIScreenReportGenerator.screen_portfolio(
+        store.load_properties(), resolver)
+    return views.mli(MLIScreenReportGenerator.page_data(screen), income_meta, cfg)
+
+
+def _draw_investment(view):
+    async def on_row(row):
+        idx = form_logic.resolve_row_index(store.load_properties(), row.get("_addr"), row.get("_ld"))
+        if idx is not None:
+            await open_report(idx)
+    report_ui.draw_table(view, on_row)
+
+
+# (title, icon, build the data, draw it)
 REPORTS = [
-    ("Investment report",            "assessment",     lambda: prop_rpt.render(_rows_with_targets(with_rule_impacts=True))),
-    ("City opportunity",             "location_city",  lambda: city_rpt.render(ranker.rank(store.load_properties()))),
-    ("Deal watchlist",               "star",           lambda: watch_rpt.render(_rows_simple())),
-    ("Negotiation targets",          "handshake",      lambda: nego_rpt.render(_rows_with_targets())),
-    ("Vacancy sensitivity",          "warning",        lambda: vac_rpt.render(_rows_simple())),
-    ("Price-drop alerts",            "trending_down",  lambda: drop_rpt.render(_rows_simple())),
-    ("Cap-rate & $/sqft benchmarks", "bar_chart",      lambda: bench_rpt.render(_rows_simple())),
-    ("Regulation thresholds",        "gavel",          lambda: _regulation_html()),
-    ("Deal sensitivity",             "grid_on",        lambda: sens_rpt.render(_sensitivity_rows())),
-    ("Cash-flow proforma",           "table_chart",    lambda: pf_rpt.render(_proforma_rows())),
-    ("Shortlist comparison",         "compare_arrows", lambda: cmp_rpt.render(_rows_simple())),
-    ("Pipeline summary",             "insights",       lambda: pipe_rpt.render(_rows_simple())),
-    ("CMHC MLI cash-cap screen",     "account_balance", lambda: mli_rpt.render_portfolio(store.load_properties(), resolver)),
+    ("Investment report", "assessment", lambda: views.investment(_rows_simple()), _draw_investment),
+    ("City opportunity", "location_city",
+     lambda: views.city(ranker.rank(store.load_properties())), report_ui.draw_city),
+    ("Deal watchlist", "star", lambda: views.watchlist(_rows_simple()), report_ui.draw_table),
+    ("Negotiation targets", "handshake",
+     lambda: views.negotiation(_rows_with_targets()), report_ui.draw_table),
+    ("Vacancy sensitivity", "warning", lambda: views.vacancy(_rows_simple()), report_ui.draw_table),
+    ("Price-drop alerts", "trending_down",
+     lambda: views.price_drops(_rows_simple()), report_ui.draw_table),
+    ("Cap-rate & $/sqft benchmarks", "bar_chart",
+     lambda: views.benchmarks(_rows_simple()), report_ui.draw_table),
+    ("Regulation thresholds", "gavel", _regulation_view, report_ui.draw_regulation),
+    ("Deal sensitivity", "grid_on",
+     lambda: views.best_first(_sensitivity_rows()), report_ui.draw_sensitivity),
+    ("Cash-flow proforma", "table_chart",
+     lambda: views.best_first(_proforma_rows()), report_ui.draw_proforma),
+    ("Shortlist comparison", "compare_arrows",
+     lambda: views.comparison_deals(_rows_simple()), report_ui.draw_comparison),
+    ("Pipeline summary", "insights",
+     lambda: views.pipeline(PipelineReportGenerator.summarize(_rows_simple())),
+     report_ui.draw_pipeline),
+    ("CMHC MLI cash-cap screen", "account_balance", _mli_view, report_ui.draw_mli),
 ]
 
 
-async def open_html_report(title: str, build_fn):
-    with ui.dialog() as dialog, ui.card().classes("w-[92vw] max-w-[1200px] h-[88vh] p-0 flex flex-col"):
-        with ui.row().classes("w-full items-center justify-between px-4 py-2 bg-slate-900 text-white"):
-            ui.label(title).classes("font-semibold")
-            ui.button(icon="close", on_click=dialog.close).props("flat round color=white")
-        body = ui.column().classes("w-full flex-1 p-0 items-center justify-center")
-        with body:
-            ui.spinner(size="lg")
-            ui.label(f"Building “{title}” across the portfolio…").classes("text-slate-500")
-    dialog.open()
-    try:
-        # Off the event loop so the spinner renders; the heavy reports solve targets
-        # for every property, which can take a few seconds at full scale.
-        def build():
-            with store.read_snapshot():      # read settings / rents once, not per score
-                return build_fn()
-        html = await asyncio.to_thread(build)
-        key  = re.sub(r"\W+", "_", title).strip("_").lower()
-        out  = REPORTS_DIR / f"report_{key}.html"
-        out.write_text(html, encoding="utf-8")
-        body.clear()
-        with body:
-            ui.element("iframe").props(f"src=/reports/report_{key}.html?t={time.time_ns()}").style(
-                "width:100%;height:100%;border:0;").classes("w-full h-full")
-    except Exception as ex:
-        body.clear()
-        with body:
-            ui.icon("info").classes("text-4xl text-amber-500")
-            ui.label("Couldn't build this report").classes("font-medium")
-            ui.label(str(ex)).classes("text-xs text-slate-500 max-w-[600px] text-center")
+async def open_portfolio_report(title: str, icon: str, build_fn, draw):
+    def build():
+        with store.read_snapshot():          # read settings / rents once, not per score
+            return build_fn()
+    await report_ui.show(title, "", icon, build, draw)
 
 
 def reports_tab():
@@ -1257,13 +1228,13 @@ def reports_tab():
             ui.icon("summarize").classes("text-2xl text-blue-600")
             with ui.column().classes("gap-0"):
                 ui.label("Portfolio reports").classes("font-semibold text-slate-800")
-                ui.label("Each opens the existing HTML report — the same ones the CLI "
-                         "launches in a browser — rendered inside the app.").classes(
+                ui.label("Each covers every property in the database, using the results "
+                         "saved with it.").classes(
                     "text-xs text-slate-500")
     with ui.row().classes("w-full flex-wrap gap-3"):
-        for title, icon, build in REPORTS:
+        for title, icon, build, draw in REPORTS:
             ui.button(title, icon=icon,
-                      on_click=lambda t=title, b=build: open_html_report(t, b)
+                      on_click=lambda t=title, i=icon, b=build, d=draw: open_portfolio_report(t, i, b, d)
                       ).props("outline no-caps").classes("grow-0")
 
 
@@ -2378,7 +2349,7 @@ def index():
             t_set  = ui.tab("Settings", icon="settings")
         _ui["tabs"] = tabs          # so a save can switch back to the portfolio
         _ui["t_list"] = t_list
-        _ui["t_form"] = t_form      # so "Edit" can jump to the form
+        _ui["t_form"] = t_form      # so a row click can jump to the form
 
         def _on_tab_change(e):
             # Clicking "Add / Edit Property" directly should give a fresh blank add form, not
