@@ -1,4 +1,4 @@
-# Commercial Property Analyser v6.3.0
+# Commercial Property Analyser v6.4.0
 
 A terminal-based tool for evaluating Canadian commercial real estate investments. It calculates key performance metrics (Cap Rate, NOI, DSCR, IRR, Cash-on-Cash, Equity Multiple, and more), scores properties against configurable thresholds, ranks cities by investment opportunity, and generates HTML reports — all from a single interactive menu backed by a local SQLite database.
 
@@ -90,6 +90,8 @@ commercial_property_analyser_v2/
 ├── reporting/                 # Output generation
 │   ├── printer.py             # ReportPrinter — terminal output (list, analysis view)
 │   ├── property_report.py     # PropertyReportGenerator — HTML property investment report
+│   ├── property_detail.py     # One property's detailed report as plain data (drawn by the desktop app)
+│   ├── report_views.py        # What each portfolio report shows, as plain data (drawn by the desktop app)
 │   ├── city_report.py         # CityReportGenerator — HTML city opportunity report
 │   ├── price_check_report.py  # PriceCheckReportGenerator — realtor.ca price sweep results
 │   ├── deal_watchlist_report.py   # DealWatchlistReportGenerator — scored deals over a threshold
@@ -298,6 +300,8 @@ price-drop-velocity and break-even-occupancy thresholds live in `config/screener
 | File | Purpose |
 |---|---|
 | `printer.py` | **`ReportPrinter`** — terminal-only output. `print_report(analyzer)` prints a formatted metric table to stdout. `list_properties(store)` prints a numbered property list sorted by city then street name/number. |
+| `property_detail.py` | The lines, colours and targets of one property's detailed report, as plain data. The desktop app draws it with its own components (**Detailed report** on the edit screen), so it follows the app's look and dark mode. |
+| `report_views.py` | The columns, filters, colours and rows of the desktop app's 13 portfolio reports, as plain data. `poc_nicegui/report_ui.py` draws them with the app's own components. Rows come from the same builders as the HTML pages the terminal menu opens. |
 | `property_report.py` | **`PropertyReportGenerator`** — renders a self-contained HTML file with a sortable, filterable table of all properties. Each row shows the investment score, per-component breakdown, financial metrics, and the target asking price / rent / interest rate / down payment that would achieve a near-perfect score. The modal for each property includes a neutral **Deal Context** panel (DOM/price-drop/liquidity bands, income verification %, and a factual "Read" line). Opens in the default browser. |
 | `city_report.py` | **`CityReportGenerator`** — renders a self-contained HTML city opportunity report ranked by opportunity score (geometric mean of deal quality × market depth). Shows volume, avg/best scores, key financial signals, inactive-listing comparables, and demographic data where available. The per-city "Score contributions" breakdown is the actual factor contribution emitted by `CityRanker` (no recomputation), so it always matches the configured weights. Opens in the default browser. |
 | `price_check_report.py` | **`PriceCheckReportGenerator`** — renders the results of a realtor.ca price sweep: each stored property classified as price dropped / risen / unchanged / not found / not checked, with the stored vs found price and delta. |

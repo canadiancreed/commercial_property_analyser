@@ -25,16 +25,21 @@ def _slim(r: dict) -> dict:
 
 class MLIScreenReportGenerator:
 
-    def render(self, screen: dict, income_meta: dict = None, cfg: dict = None) -> str:
+    @staticmethod
+    def page_data(screen: dict) -> dict:
+        """The screened rows and the order of each view (indexes into ``rows``)."""
         results = [r for r in screen["results"]
                    if r.get("flag") not in ("NOT_ELIGIBLE",)]
         idx = {id(r): i for i, r in enumerate(results)}   # addresses can repeat
-        data = {
+        return {
             "rows": [_slim(r) for r in results],
             "ranked": [idx[id(r)] for r in screen["ranked"] if id(r) in idx],
             "ranked_unv": [idx[id(r)] for r in screen["ranked_unverifiable"] if id(r) in idx],
             "counts": screen["counts"],
         }
+
+    def render(self, screen: dict, income_meta: dict = None, cfg: dict = None) -> str:
+        data = self.page_data(screen)
         data_json = _json.dumps(data, default=str).replace("</", "<\\/")
         stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
         cfg = cfg or {}
@@ -207,13 +212,18 @@ render();
 </body>
 </html>"""
 
-    def render_portfolio(self, records: list, resolver) -> str:
-        """Screen ``records`` with the live config + income data and render the page."""
+    @staticmethod
+    def screen_portfolio(records: list, resolver) -> tuple:
+        """Screen ``records`` with the live config + income data → (screen, income_meta, cfg)."""
         from analysis import mli_screen, median_income
         cfg = mli_screen.load_config()
         income = median_income.load_income_data()
         screen = mli_screen.screen_all(records, resolver, cfg, income)
-        return self.render(screen, (income or {}).get("_meta"), cfg)
+        return screen, (income or {}).get("_meta"), cfg
+
+    def render_portfolio(self, records: list, resolver) -> str:
+        """Screen ``records`` and render the page."""
+        return self.render(*self.screen_portfolio(records, resolver))
 
     def open_in_browser(self, records: list, resolver):
         html_str = self.render_portfolio(records, resolver)

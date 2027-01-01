@@ -87,8 +87,8 @@ def should_reset_form_on_tab(tab_value, form_tab_name, *, programmatic, editing)
     cancelled. Only reset when:
       * the tab being shown IS the form tab (``tab_value == form_tab_name``),
       * the form is currently in EDIT mode (``editing``) — an in-progress *new* entry is kept, and
-      * the switch was a real user click, not the programmatic jump the report's Edit button
-        makes (``not programmatic``) — that one loads a record on purpose.
+      * the switch was a real user click, not the programmatic jump a click on a portfolio
+        row makes (``not programmatic``) — that one loads a record on purpose.
     """
     return bool(editing) and (not programmatic) and tab_value == form_tab_name
 

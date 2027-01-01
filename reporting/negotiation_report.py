@@ -22,7 +22,8 @@ _FIELDS = ("address", "city", "type", "asking", "score", "cap_rate")
 class NegotiationReportGenerator:
     """Renders the negotiation-targets report as a standalone, interactive file."""
 
-    def render(self, rows: list) -> str:
+    @staticmethod
+    def build_deals(rows: list) -> list:
         deals = []
         for r in rows:
             if r.get("score") is None:
@@ -42,7 +43,10 @@ class NegotiationReportGenerator:
                 "room": room,
             })
             deals.append(deal)
+        return deals
 
+    def render(self, rows: list) -> str:
+        deals = self.build_deals(rows)
         data_json = _json.dumps(deals)
         stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
 
